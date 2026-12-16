@@ -1,0 +1,145 @@
+# p2p-vpn
+
+**English** | [Русский](docs/README.ru.md) | [Українська](docs/README.uk.md) | [Deutsch](docs/README.de.md) | [Español](docs/README.es.md) | [Français](docs/README.fr.md) | [简体中文](docs/README.zh.md)
+
+Peer-to-peer Layer 3 mesh VPN built on [iroh](https://iroh.computer/) QUIC. Connect laptops, home servers, and friends' machines into one private IPv4 network without running a central VPN server.
+
+## What it does
+
+- **Direct QUIC tunnels** with NAT hole-punching, automatic relay fallback, and local mDNS discovery.
+- **Three interfaces** in one binary: desktop GUI (`p2p-vpn ui`) with system tray, terminal UI (`p2p-vpn tui`), and a scriptable CLI (`--json` works on every command).
+- **Flexible topology**: full mesh or hub-and-spoke, plus hub-to-hub federation (`p2p-vpn hub`) for linking separate networks.
+- **Built-in access control**: peer approval lists, live-reloading inbound L3/L4 port firewall (`p2p-vpn firewall`), and isolated multi-network profiles (`--profile`).
+- **OS service integration**: `systemd` on Linux, `launchd` on macOS, `rc.d` on FreeBSD, OpenBSD, and NetBSD, plus Windows, NixOS, Home Manager, and OCI container images.
+- **7 UI languages**: English, Русский, Українська, Deutsch, Español, Français, and 简体中文.
+
+## Quick start
+
+### Desktop app
+
+1. Download the archive for your OS and CPU from [Releases](https://github.com/CherkaSSH/p2p-vpn/releases/latest), extract it, and run `p2p-vpn ui`.
+2. On the first device, open **Create Network**, start the VPN, and copy an invite token.
+3. On the second device, open **Join via Invite**, paste the invite, and start the VPN.
+4. Check the Peers view for each device's virtual IP.
+
+Keep invite tokens private. They contain the network secret.
+
+### CLI / headless server
+
+```sh
+# First device: create the network
+p2p-vpn init --name lab
+sudo p2p-vpn up          # on OpenBSD: doas p2p-vpn up
+p2p-vpn invite
+
+# Second device: join with the token
+p2p-vpn join "<invite-token>"
+sudo p2p-vpn up
+p2p-vpn status
+```
+
+For an interactive terminal interface on servers, run `p2p-vpn tui`.
+
+## Installation
+
+### Prebuilt binaries
+
+Grab the archive matching your OS and architecture from [GitHub Releases](https://github.com/CherkaSSH/p2p-vpn/releases/latest) and verify it against `SHA256SUMS`:
+
+| Platform | Architectures | Notes |
+| --- | --- | --- |
+| Linux | `x86_64`, `aarch64`, `armv7`, `i686` | `glibc` (2.28+) or `musl` archives |
+| macOS | `aarch64-darwin`, `x86_64-darwin` | Apple Silicon and Intel |
+| Windows | `x86_64`, `aarch64`, `i686` | Extract the full ZIP; keep `wintun.dll` next to `p2p-vpn.exe` |
+| FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Built against FreeBSD 14 |
+| NetBSD | `x86_64-netbsd` | Built against NetBSD 10 |
+| OpenBSD | `x86_64-openbsd` | Native OpenBSD build |
+
+### Nix and Home Manager
+
+Install directly from this flake or from the prebuilt `p2p-vpn-nix.tar.gz` release asset:
+
+```sh
+nix profile install github:CherkaSSH/p2p-vpn
+```
+
+For declarative NixOS hosts, add `inputs.vpn.url = "github:CherkaSSH/p2p-vpn";` and import `inputs.vpn.nixosModules.default`:
+
+```nix
+services.p2p-vpn = {
+  enable = true;
+  profiles.lab = {
+    inviteFile = "/run/secrets/lab-invite";
+    socketUser = "alice";
+    settings.network.hostname = "laptop";
+  };
+};
+```
+
+For the desktop tray client via Home Manager, import `inputs.vpn.homeManagerModules.default`:
+
+```nix
+programs.p2p-vpn = {
+  enable = true;
+  trayAutostart = true;
+  trayProfile = "lab";
+};
+```
+
+Use `init = true;` instead of `inviteFile` on the first node. Keep invites and private config files outside the Nix store.
+
+### Docker / OCI image
+
+Load the release image (`p2p-vpn-x86_64-linux-image.tar.gz` or `p2p-vpn-aarch64-linux-image.tar.gz`):
+
+```sh
+docker load -i p2p-vpn-x86_64-linux-image.tar.gz
+docker run -d --name p2p-vpn \
+  --cap-add=NET_ADMIN \
+  --device /dev/net/tun \
+  -v p2p-vpn-data:/var/lib/p2p-vpn \
+  -e P2P_VPN_INIT=1 \
+  p2p-vpn:latest
+```
+
+To join an existing network, mount the invite file and pass `-e P2P_VPN_INVITE_FILE=/run/secrets/invite` instead of `P2P_VPN_INIT=1`.
+
+### Build from source
+
+Requires Rust (edition 2024):
+
+```sh
+cargo build --release --locked --bin p2p-vpn
+```
+
+## Common commands
+
+| Command | Purpose |
+| --- | --- |
+| `p2p-vpn ui [--minimized] [dpvn:...]` | Launch desktop GUI or open an invite URI |
+| `p2p-vpn tui` | Launch terminal UI for monitoring and config |
+| `p2p-vpn init` / `p2p-vpn join <token>` | Create or join a network |
+| `p2p-vpn up` | Run the VPN daemon (requires root or `CAP_NET_ADMIN`) |
+| `p2p-vpn invite` | Print an invite token for this network |
+| `p2p-vpn status` / `p2p-vpn wait` | Inspect live peers or wait for connectivity in scripts |
+| `p2p-vpn peer ...` | List, add, remove, approve, or deny peers |
+| `p2p-vpn firewall ...` | Manage inbound L3/L4 port rules (live reload) |
+| `p2p-vpn hub ...` | Manage hub-to-hub federation tokens and pipes |
+| `p2p-vpn config ...` | Read or update `config.toml` keys without a UI |
+| `p2p-vpn profile ...` | List named network profiles and their paths |
+| `p2p-vpn service ...` | Install, control, or remove the background OS service |
+
+Pass `--json` to any CLI command for machine-readable output, and `--profile <name>` to operate on a named network profile.
+
+## Platform notes
+
+- **Linux**: `p2p-vpn service install` creates a `systemd` unit with `CAP_NET_ADMIN` and places the control socket at `/run/p2p-vpn/control.sock`.
+- **macOS**: uses kernel-assigned `utun` interfaces, `launchd` for background services, and `/var/run/p2p-vpn.sock`.
+- **FreeBSD, OpenBSD, NetBSD**: uses kernel `tun<N>` interfaces, `rc.d` (`p2p_vpn`) background services, `/var/run/p2p-vpn.sock`, `doas` or `sudo` elevation, and StatusNotifierItem system tray support on desktop sessions.
+- **Windows**: uses Wintun (keep `wintun.dll` beside `p2p-vpn.exe`) and a named pipe at `\\.\pipe\p2p-vpn`.
+
+## Testing
+
+```sh
+cargo test --locked
+```
