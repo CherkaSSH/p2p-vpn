@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   build:
+    # Release commits are built by the tag push, not twice on main and the tag.
+    if: github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'Release v')
     strategy:
       fail-fast: false
       matrix:
@@ -158,7 +160,32 @@ jobs:
           cd release
           sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
           url="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/p2p-vpn-nix.tar.gz"
-          cat > notes.md <<EOF
+          title="p2p-vpn $GITHUB_REF_NAME"
+          if [[ $GITHUB_REF_NAME == v0.1.0 ]]; then
+            title="$title · First connection"
+            cat > notes.md <<'INTRO'
+          **Welcome to the first public release of p2p-vpn.**
+
+          I wanted my laptop, home server and friends' machines to share a private network without having to manage a central VPN server. This is the first release you can try without compiling Rust.
+
+          ### Make your first connection
+
+          1. Download the archive for your OS and CPU. Extract it and run `p2p-vpn ui`.
+          2. Choose **Create Network** on the first device. Start the VPN and copy an invite.
+          3. On the second device, choose **Join via Invite**, paste the invite and start the VPN. Check **Peers** for the other device's virtual IP.
+
+          Share invites privately. They contain the network secret.
+
+          For a headless server, use `p2p-vpn tui` or the CLI. You can run a full mesh or use a hub to keep spokes from learning each other's real addresses.
+
+          If something breaks, please open an issue with your OS, CPU architecture and the steps that triggered it. Leave out invites and private configs.
+
+          INTRO
+          else
+            : > notes.md
+          fi
+          cat >> notes.md <<EOF
+          ### Nix and Home Manager
           Prebuilt Nix package for Linux x86-64 and Arm64: \`nix profile install $url\`
           For declarative setup, set \`inputs.vpn.url = "$url";\` and import \`inputs.vpn.nixosModules.default\` on the host:
           \`\`\`nix
@@ -175,12 +202,18 @@ jobs:
           \`programs.p2p-vpn = { enable = true; trayAutostart = true; trayProfile = "lab"; };\`
           Use \`init = true;\` instead of \`inviteFile\` to create a network. Keep invite and private config files outside the Nix store.
 
-          Linux archives use glibc unless labeled musl. For Docker, load the matching \`-image.tar.gz\` with \`docker load -i\`.
+          ### Choosing a download
+          - Linux archives use glibc unless labeled musl. AArch64 means Arm64.
+          - macOS: choose \`aarch64-darwin\` for Apple Silicon or \`x86_64-darwin\` for Intel.
+          - Windows: extract the entire ZIP and keep the included Wintun DLL next to the executable.
+          - Verify downloads against \`SHA256SUMS\`.
+          
+          ### Docker
+          Load the matching \`-image.tar.gz\` with \`docker load -i\`.
           \`\`\`sh
           docker run -d --name vpn --cap-add=NET_ADMIN --device /dev/net/tun -v vpn-state:/var/lib/p2p-vpn -v /run/secrets/lab-invite:/invite:ro -e P2P_VPN_INVITE_FILE=/invite p2p-vpn:latest
           \`\`\`
           Mount a TOML file via \`P2P_VPN_SETTINGS_FILE\` for overrides or \`P2P_VPN_CONFIG_FILE\` for a complete managed config. Invites are read on first enrollment only.
-          Windows archives include Wintun. Keep its DLL next to the executable.
           EOF
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --generate-notes \
             --notes-file notes.md ./*.tar.gz ./*.zip SHA256SUMS
