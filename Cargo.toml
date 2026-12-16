@@ -1,0 +1,60 @@
+[package]
+name = "p2p-vpn"
+version = "0.1.0"
+edition = "2024"
+description = "Peer-to-peer L3 mesh VPN over iroh QUIC datagrams"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "p2p_vpn"
+path = "src/lib.rs"
+
+[[bin]]
+name = "p2p-vpn"
+path = "src/main.rs"
+
+[dependencies]
+iroh = "1.6"
+iroh-mdns-address-lookup = "0.6"
+tun-rs = { version = "2.8", features = ["async"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+arc-swap = "1"
+bytes = "1"
+blake3 = "1"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_ignored = "0.1"
+toml = "0.8"
+base64 = "0.22"
+hex = "0.4"
+ipnet = { version = "2", features = ["serde"] }
+rustc-hash = "2"
+smallvec = { version = "1", features = ["union", "const_generics"] }
+rand = "0.9"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+anyhow = "1"
+futures-util = "0.3"
+gethostname = "1"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "accesskit"] }
+ratatui = "0.29"
+crossterm = "0.28"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3.8"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

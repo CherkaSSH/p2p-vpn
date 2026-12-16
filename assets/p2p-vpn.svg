@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>p2p-vpn</title>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="#101e2b"/>
+  <g fill="none" stroke-linecap="round" stroke-width="6.5">
+    <path stroke="#40e2ac" d="M29 21l5-5a9.9 9.9 0 0 1 14 14l-5 5M21 29l-5 5a9.9 9.9 0 0 0 14 14l5-5"/>
+    <path stroke="#ecfff9" d="M24 40l16-16"/>
+  </g>
+</svg>

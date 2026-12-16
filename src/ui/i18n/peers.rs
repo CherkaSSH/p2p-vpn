@@ -1,0 +1,385 @@
+//! Strings for the peer table, peer inspector, topology graph and throughput chart.
+
+use super::Plural;
+
+pub struct Peers {
+    pub col_peer: &'static str,
+    pub col_ip: &'static str,
+    pub col_path: &'static str,
+    pub col_rtt: &'static str,
+    pub col_rate: &'static str,
+    pub col_total: &'static str,
+    pub col_uptime: &'static str,
+
+    pub click_to_copy_ip: &'static str,
+    pub path_direct_short: &'static str,
+    pub path_relay_short: &'static str,
+    /// `{}` is the formatted milliseconds value.
+    pub rtt_ms: &'static str,
+    /// `{}` is the formatted transmit rate.
+    pub rate_tx: &'static str,
+    /// `{}` is the formatted receive rate.
+    pub rate_rx: &'static str,
+    pub drops_count: Plural,
+    pub state_connecting: &'static str,
+
+    pub inspector_endpoint_id: &'static str,
+    pub copy_id: &'static str,
+    /// `{}`, `{}` are TX percentage and formatted TX bytes.
+    pub ratio_tx: &'static str,
+    /// `{}`, `{}` are RX percentage and formatted RX bytes.
+    pub ratio_rx: &'static str,
+    pub metric_tx: &'static str,
+    pub metric_rx: &'static str,
+    /// `{}`, `{}` are formatted bytes and packet count.
+    pub bytes_pkts: &'static str,
+    pub metric_fragments: &'static str,
+    /// `{}`, `{}`, `{}` are tx, rx, and dropped fragment counts.
+    pub fragments_fmt: &'static str,
+    pub metric_drops: &'static str,
+    /// `{}`, `{}`, `{}` are tx_dropped, rx_dropped, and spoofed_drops.
+    pub drops_detail: &'static str,
+    pub metric_last_seen: &'static str,
+
+    pub chart_collecting: &'static str,
+    /// `{}`, `{}` are formatted RX and TX rates.
+    pub chart_tooltip: &'static str,
+
+    pub topo_waiting: &'static str,
+    pub topo_relay_short: &'static str,
+    /// `{}` is rounded milliseconds.
+    pub topo_relay_rtt: &'static str,
+    pub topo_legend_direct: &'static str,
+    pub topo_legend_relay: &'static str,
+    pub topo_legend_idle: &'static str,
+    pub click_to_inspect: &'static str,
+}
+
+pub const EN: Peers = Peers {
+    col_peer: "PEER",
+    col_ip: "VIRTUAL IP",
+    col_path: "PATH",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "TOTAL",
+    col_uptime: "UPTIME",
+
+    click_to_copy_ip: "Click to copy IP",
+    path_direct_short: "Direct",
+    path_relay_short: "Relay",
+    rtt_ms: "{} ms",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} drop",
+        few: "{} drops",
+        many: "{} drops",
+    },
+    state_connecting: "Connecting",
+
+    inspector_endpoint_id: "ENDPOINT ID",
+    copy_id: "Copy ID",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "TX Traffic",
+    metric_rx: "RX Traffic",
+    bytes_pkts: "{} ({} pkts)",
+    metric_fragments: "Fragments",
+    fragments_fmt: "{} tx / {} rx / {} drop",
+    metric_drops: "Packet Drops",
+    drops_detail: "{} tx / {} rx / {} spoof",
+    metric_last_seen: "Last Seen",
+
+    chart_collecting: "Collecting traffic samples...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "Waiting for peers to join this mesh...",
+    topo_relay_short: "relay",
+    topo_relay_rtt: "relay · {}ms",
+    topo_legend_direct: "Direct",
+    topo_legend_relay: "Relay",
+    topo_legend_idle: "Idle",
+    click_to_inspect: "Click to inspect peer",
+};
+
+pub const RU: Peers = Peers {
+    col_peer: "ПИР",
+    col_ip: "ВИРТ. IP",
+    col_path: "ПУТЬ",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "ВСЕГО",
+    col_uptime: "В СЕТИ",
+
+    click_to_copy_ip: "Нажмите, чтобы скопировать IP",
+    path_direct_short: "Прямо",
+    path_relay_short: "Реле",
+    rtt_ms: "{} мс",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} потеря",
+        few: "{} потери",
+        many: "{} потерь",
+    },
+    state_connecting: "Подключение",
+
+    inspector_endpoint_id: "ID УЗЛА",
+    copy_id: "Копировать ID",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "Исходящий трафик",
+    metric_rx: "Входящий трафик",
+    bytes_pkts: "{} ({} пак.)",
+    metric_fragments: "Фрагменты",
+    fragments_fmt: "{} исх / {} вх / {} сбр",
+    metric_drops: "Потери пакетов",
+    drops_detail: "{} исх / {} вх / {} спуф",
+    metric_last_seen: "Последний раз",
+
+    chart_collecting: "Сбор данных о трафике...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "Ожидание подключения пиров к сети...",
+    topo_relay_short: "реле",
+    topo_relay_rtt: "реле · {}мс",
+    topo_legend_direct: "Прямо",
+    topo_legend_relay: "Реле",
+    topo_legend_idle: "Ожидание",
+    click_to_inspect: "Нажмите для подробностей",
+};
+
+pub const UK: Peers = Peers {
+    col_peer: "ПІР",
+    col_ip: "ВІРТ. IP",
+    col_path: "ШЛЯХ",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "УСЬОГО",
+    col_uptime: "У МЕРЕЖІ",
+
+    click_to_copy_ip: "Натисніть, щоб скопіювати IP",
+    path_direct_short: "Прямо",
+    path_relay_short: "Реле",
+    rtt_ms: "{} мс",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} втрата",
+        few: "{} втрати",
+        many: "{} втрат",
+    },
+    state_connecting: "Підключення",
+
+    inspector_endpoint_id: "ID ВУЗЛА",
+    copy_id: "Копіювати ID",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "Вихідний трафік",
+    metric_rx: "Вхідний трафік",
+    bytes_pkts: "{} ({} пак.)",
+    metric_fragments: "Фрагменти",
+    fragments_fmt: "{} вих / {} вх / {} скд",
+    metric_drops: "Втрати пакетів",
+    drops_detail: "{} вих / {} вх / {} спуф",
+    metric_last_seen: "Востаннє",
+
+    chart_collecting: "Збір даних про трафік...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "Очікування підключення пірів до мережі...",
+    topo_relay_short: "реле",
+    topo_relay_rtt: "реле · {}мс",
+    topo_legend_direct: "Прямо",
+    topo_legend_relay: "Реле",
+    topo_legend_idle: "Очікування",
+    click_to_inspect: "Натисніть для деталей",
+};
+
+pub const DE: Peers = Peers {
+    col_peer: "PEER",
+    col_ip: "VIRT. IP",
+    col_path: "PFAD",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "GESAMT",
+    col_uptime: "LAUFZEIT",
+
+    click_to_copy_ip: "Klicken zum Kopieren der IP",
+    path_direct_short: "Direkt",
+    path_relay_short: "Relay",
+    rtt_ms: "{} ms",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} Drop",
+        few: "{} Drops",
+        many: "{} Drops",
+    },
+    state_connecting: "Verbindet",
+
+    inspector_endpoint_id: "ENDPUNKT-ID",
+    copy_id: "ID kopieren",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "TX-Verkehr",
+    metric_rx: "RX-Verkehr",
+    bytes_pkts: "{} ({} Pkt.)",
+    metric_fragments: "Fragmente",
+    fragments_fmt: "{} TX / {} RX / {} Verw.",
+    metric_drops: "Paketverluste",
+    drops_detail: "{} TX / {} RX / {} Spoof",
+    metric_last_seen: "Zuletzt aktiv",
+
+    chart_collecting: "Sammle Verkehrsdaten...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "Warte auf Peers in diesem Mesh...",
+    topo_relay_short: "Relay",
+    topo_relay_rtt: "Relay · {}ms",
+    topo_legend_direct: "Direkt",
+    topo_legend_relay: "Relay",
+    topo_legend_idle: "Inaktiv",
+    click_to_inspect: "Klicken zum Inspizieren",
+};
+
+pub const ES: Peers = Peers {
+    col_peer: "PAR",
+    col_ip: "IP VIRTUAL",
+    col_path: "RUTA",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "TOTAL",
+    col_uptime: "ACTIVO",
+
+    click_to_copy_ip: "Clic para copiar IP",
+    path_direct_short: "Directo",
+    path_relay_short: "Relay",
+    rtt_ms: "{} ms",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} pérd.",
+        few: "{} pérd.",
+        many: "{} pérd.",
+    },
+    state_connecting: "Conectando",
+
+    inspector_endpoint_id: "ID DEL NODO",
+    copy_id: "Copiar ID",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "Tráfico TX",
+    metric_rx: "Tráfico RX",
+    bytes_pkts: "{} ({} paq.)",
+    metric_fragments: "Fragmentos",
+    fragments_fmt: "{} tx / {} rx / {} desc",
+    metric_drops: "Paquetes perdidos",
+    drops_detail: "{} tx / {} rx / {} spoof",
+    metric_last_seen: "Última vez",
+
+    chart_collecting: "Recopilando muestras de tráfico...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "Esperando pares en esta red...",
+    topo_relay_short: "relay",
+    topo_relay_rtt: "relay · {}ms",
+    topo_legend_direct: "Directo",
+    topo_legend_relay: "Relay",
+    topo_legend_idle: "Inactivo",
+    click_to_inspect: "Clic para inspeccionar",
+};
+
+pub const FR: Peers = Peers {
+    col_peer: "PAIR",
+    col_ip: "IP VIRT.",
+    col_path: "VOIE",
+    col_rtt: "RTT",
+    col_rate: "TX / RX",
+    col_total: "TOTAL",
+    col_uptime: "DURÉE",
+
+    click_to_copy_ip: "Cliquer pour copier l’IP",
+    path_direct_short: "Direct",
+    path_relay_short: "Relais",
+    rtt_ms: "{} ms",
+    rate_tx: "TX {}",
+    rate_rx: "RX {}",
+    drops_count: Plural {
+        one: "{} perte",
+        few: "{} pertes",
+        many: "{} pertes",
+    },
+    state_connecting: "Connexion",
+
+    inspector_endpoint_id: "ID DU NŒUD",
+    copy_id: "Copier l’ID",
+    ratio_tx: "TX {}% · {}",
+    ratio_rx: "RX {}% · {}",
+    metric_tx: "Trafic TX",
+    metric_rx: "Trafic RX",
+    bytes_pkts: "{} ({} paq.)",
+    metric_fragments: "Fragments",
+    fragments_fmt: "{} tx / {} rx / {} perd.",
+    metric_drops: "Paquets perdus",
+    drops_detail: "{} tx / {} rx / {} spoof",
+    metric_last_seen: "Vu",
+
+    chart_collecting: "Collecte des échantillons de trafic...",
+    chart_tooltip: "RX {}  ·  TX {}",
+
+    topo_waiting: "En attente de pairs sur ce réseau...",
+    topo_relay_short: "relais",
+    topo_relay_rtt: "relais · {}ms",
+    topo_legend_direct: "Direct",
+    topo_legend_relay: "Relais",
+    topo_legend_idle: "Inactif",
+    click_to_inspect: "Cliquer pour inspecter",
+};
+
+pub const ZH: Peers = Peers {
+    col_peer: "节点",
+    col_ip: "虚拟 IP",
+    col_path: "路径",
+    col_rtt: "延迟",
+    col_rate: "速率",
+    col_total: "总计",
+    col_uptime: "在线时长",
+
+    click_to_copy_ip: "点击复制 IP",
+    path_direct_short: "直连",
+    path_relay_short: "中继",
+    rtt_ms: "{} ms",
+    rate_tx: "发 {}",
+    rate_rx: "收 {}",
+    drops_count: Plural {
+        one: "{} 丢包",
+        few: "{} 丢包",
+        many: "{} 丢包",
+    },
+    state_connecting: "连接中",
+
+    inspector_endpoint_id: "节点 ID",
+    copy_id: "复制 ID",
+    ratio_tx: "发送 {}% · {}",
+    ratio_rx: "接收 {}% · {}",
+    metric_tx: "发送流量",
+    metric_rx: "接收流量",
+    bytes_pkts: "{} ({} 包)",
+    metric_fragments: "分片",
+    fragments_fmt: "{} 发 / {} 收 / {} 丢",
+    metric_drops: "丢包统计",
+    drops_detail: "{} 发 / {} 收 / {} 伪造",
+    metric_last_seen: "最近活跃",
+
+    chart_collecting: "正在采集流量样本...",
+    chart_tooltip: "接收 {}  ·  发送 {}",
+
+    topo_waiting: "等待节点加入此网格...",
+    topo_relay_short: "中继",
+    topo_relay_rtt: "中继 · {}ms",
+    topo_legend_direct: "直连",
+    topo_legend_relay: "中继",
+    topo_legend_idle: "空闲",
+    click_to_inspect: "点击查看节点详情",
+};

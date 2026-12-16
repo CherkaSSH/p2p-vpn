@@ -1,0 +1,24 @@
+<resources>
+    <color name="logo_bg">#101E2B</color>
+    <color name="daylight_canvas">#F3F5F9</color>
+    <color name="daylight_primary">#2563EB</color>
+    <color name="obsidian_canvas">#0B0D13</color>
+    <color name="obsidian_primary">#609CFF</color>
+
+    <style name="Preview" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/daylight_primary</item>
+        <item name="android:windowBackground">@color/daylight_canvas</item>
+        <item name="android:statusBarColor">@color/daylight_canvas</item>
+        <item name="android:navigationBarColor">@color/daylight_canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="Obsidian" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/obsidian_primary</item>
+        <item name="android:windowBackground">@color/obsidian_canvas</item>
+        <item name="android:statusBarColor">@color/obsidian_canvas</item>
+        <item name="android:navigationBarColor">@color/obsidian_canvas</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

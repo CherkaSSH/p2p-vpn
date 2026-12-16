@@ -1,0 +1,24 @@
+/target/
+/result
+/result-*
+/dist/
+
+# Local VPN identities, peer state and credentials
+config.toml
+ui.toml
+/profiles/
+peers.json
+access.json
+*.peers.json
+*.access.json
+.env
+.env.*
+*.key
+*.pem
+*.jks
+*.keystore
+*.dpvn
+/invite
+/invite.txt
+/secrets/
+*.log
