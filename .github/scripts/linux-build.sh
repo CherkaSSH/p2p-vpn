@@ -9,7 +9,9 @@ case "${TARGET:?set TARGET to a Linux Rust target}" in
   i686-unknown-linux-gnu|i686-unknown-linux-musl)
     machine='Intel 80386'
     gnu_loader=/lib/ld-linux.so.2
-    musl_arch=i386 ;;
+    musl_arch=i386
+    # Zig 0.15.2's Clang 20 requires -mevex512 for blake3's i686 AVX-512 C intrinsics.
+    export CFLAGS="${CFLAGS:+$CFLAGS }-mevex512" ;;
   aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl)
     machine=AArch64
     gnu_loader=/lib/ld-linux-aarch64.so.1
