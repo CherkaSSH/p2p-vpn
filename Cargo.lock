@@ -4080,6 +4080,7 @@ dependencies = [
  "postcard",
  "rand 0.9.5",
  "ratatui",
+ "route_manager",
  "rustc-hash 2.1.4",
  "serde",
  "serde_ignored",

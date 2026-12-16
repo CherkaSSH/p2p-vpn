@@ -97,8 +97,18 @@ fn is_fatal_tun_error(e: &std::io::Error) -> bool {
     match e.raw_os_error() {
         // Linux: EBADF (9), ENODEV (19), EBADFD (77).
         Some(9 | 19 | 77) if cfg!(target_os = "linux") => true,
-        // macOS: ENXIO (6), EBADF (9), ENODEV (19).
-        Some(6 | 9 | 19) if cfg!(target_os = "macos") => true,
+        // macOS and *BSD: ENXIO (6), EBADF (9), ENODEV (19).
+        Some(6 | 9 | 19)
+            if cfg!(any(
+                target_os = "macos",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly",
+            )) =>
+        {
+            true
+        }
         // Windows: ERROR_INVALID_HANDLE (6), ERROR_GEN_FAILURE (31), ERROR_DEVICE_NOT_CONNECTED (1167).
         Some(6 | 31 | 1167) if cfg!(target_os = "windows") => true,
         _ => false,

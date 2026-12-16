@@ -184,7 +184,8 @@ impl IpcServer {
                     ["P2P_VPN_SOCK_GID", "SUDO_GID"]
                         .iter()
                         .find_map(|k| std::env::var(k).ok()?.parse::<u32>().ok()),
-                );
+                )
+                .or_else(crate::service::doas_user_uid_gid);
             if let Some((uid, gid)) = sock_owner
                 && let Err(e) = std::os::unix::fs::lchown(path, Some(uid), Some(gid))
             {

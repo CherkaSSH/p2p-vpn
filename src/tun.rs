@@ -111,11 +111,32 @@ struct OffloadTx {
     scratch: Vec<Vec<u8>>,
 }
 
+/// Whether a configured TUN name can be requested directly on the target OS.
+/// macOS requires `utun[N]` and FreeBSD/OpenBSD/NetBSD require `tun<N>`;
+/// other names (such as the default `p2pvpn0`) let the kernel assign a free unit.
+fn should_pass_tun_name(name: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        name.starts_with("utun")
+    } else if cfg!(any(
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )) {
+        is_bsd_tun_name(name)
+    } else {
+        true
+    }
+}
+
+fn is_bsd_tun_name(name: &str) -> bool {
+    name.strip_prefix("tun")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl RealTun {
     fn builder(cfg: &InterfaceConfig, subnet: Ipv4Net) -> tun_rs::DeviceBuilder {
         let mut b = tun_rs::DeviceBuilder::new();
-        // macOS only accepts kernel-assigned `utunN` names.
-        if !cfg!(target_os = "macos") || cfg.name.starts_with("utun") {
+        if should_pass_tun_name(&cfg.name) {
             b = b.name(cfg.name.clone());
         }
         #[cfg(target_os = "windows")]
@@ -258,6 +279,20 @@ fn configure_lan_discovery(dev: &tun_rs::AsyncDevice, name: &str, subnet: Ipv4Ne
             }
         }
     }
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        let mc = crate::packet::MINECRAFT_LAN_MULTICAST;
+        let route =
+            route_manager::Route::new(std::net::IpAddr::V4(mc), 32).with_if_name(name.to_string());
+        match route_manager::RouteManager::new().and_then(|mut m| m.add(&route)) {
+            Ok(()) => {
+                info!(%name, route = %mc, "LAN discovery multicast route active");
+            }
+            Err(e) => {
+                tracing::debug!(%name, route = %mc, "could not add LAN discovery multicast route: {e}");
+            }
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         let mc = format!("{}/32", crate::packet::MINECRAFT_LAN_MULTICAST);
@@ -358,7 +393,40 @@ fn run_route_cmd(tun_name: &str, subnet: Ipv4Net, add: bool) {
             "store=active".into(),
         ],
     );
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        let route = route_manager::Route::new(
+            std::net::IpAddr::V4(subnet.network()),
+            subnet.prefix_len(),
+        )
+        .with_if_name(tun_name.to_string());
+        let res = route_manager::RouteManager::new().and_then(|mut m| {
+            if add {
+                m.add(&route)
+            } else {
+                m.delete(&route)
+            }
+        });
+        match res {
+            Ok(()) => {
+                info!(tun = %tun_name, route = %net, add, "remote subnet route updated");
+            }
+            Err(e) if add => {
+                tracing::warn!(tun = %tun_name, route = %net, "could not add remote subnet route: {e}");
+            }
+            Err(e) => {
+                tracing::debug!(tun = %tun_name, route = %net, "could not remove remote subnet route: {e}");
+            }
+        }
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         let _ = add;
         tracing::debug!(tun = %tun_name, route = %net, "remote subnet routes unsupported on this OS");
@@ -596,5 +664,20 @@ impl TunWriter for ChannelTunWriter {
                 .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bsd_tun_name_matches_only_numbered_tun_units() {
+        assert!(is_bsd_tun_name("tun0"));
+        assert!(is_bsd_tun_name("tun12"));
+        assert!(!is_bsd_tun_name("tun"));
+        assert!(!is_bsd_tun_name("tun0a"));
+        assert!(!is_bsd_tun_name("p2pvpn0"));
+        assert!(!is_bsd_tun_name("utun0"));
     }
 }

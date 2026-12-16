@@ -326,10 +326,32 @@ impl VpnApp {
         card_kicker(ui, s.system_section);
         ui.add_space(6.0);
 
-        // 1. Linux systemd daemon service
+        // 1. OS background daemon service (systemd / launchd / rc.d)
         let st = self.service_status.clone();
+        let service_label = if cfg!(any(
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        )) {
+            "rc.d service"
+        } else if cfg!(target_os = "macos") {
+            "launchd service"
+        } else {
+            s.service_label
+        };
+        let service_unavail = if cfg!(any(
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        )) {
+            "rc.d unavailable"
+        } else if cfg!(target_os = "macos") {
+            "launchd unavailable"
+        } else {
+            s.service_unavailable
+        };
         let (pill_col, pill_txt) = if !st.systemd_available {
-            (p.text_muted, s.service_unavailable)
+            (p.text_muted, service_unavail)
         } else if st.active {
             (p.green, s.service_active)
         } else if st.installed {
@@ -339,7 +361,7 @@ impl VpnApp {
         };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-            ui.label(semibold(s.service_label, 13.0).color(p.text_primary));
+            ui.label(semibold(service_label, 13.0).color(p.text_primary));
             status_pill(ui, pill_col, pill_txt);
         });
         ui.add(egui::Label::new(body_text(s.service_desc, 12.0).color(p.text_secondary)).wrap());

@@ -345,6 +345,8 @@ pub(crate) fn daemon_up_command(
 ) -> String {
     let mut cmd = String::from(if cfg!(target_os = "windows") {
         "p2p-vpn up"
+    } else if cfg!(target_os = "openbsd") {
+        "doas p2p-vpn up"
     } else {
         "sudo p2p-vpn up"
     });

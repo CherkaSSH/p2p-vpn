@@ -12,7 +12,12 @@ use std::{
 use eframe::egui;
 #[cfg(unix)]
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -127,9 +132,19 @@ impl TrayState {
 }
 
 pub(super) struct TrayHandle {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
     tx: tokio_mpsc::UnboundedSender<TrayState>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
     active: Arc<AtomicBool>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     native: native::NativeTray,
@@ -137,7 +152,12 @@ pub(super) struct TrayHandle {
 
 impl TrayHandle {
     pub(super) fn update(&self, state: TrayState) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        ))]
         let _ = self.tx.send(state);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Err(err) = self.native.update(&state) {
@@ -146,9 +166,19 @@ impl TrayHandle {
     }
 
     pub(super) fn is_active(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        ))]
         return self.active.load(Ordering::Relaxed);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+        )))]
         cfg!(any(target_os = "macos", target_os = "windows"))
     }
 }
@@ -279,8 +309,13 @@ pub(super) fn cleanup_uri_socket(bound: &AtomicBool) {
     let _ = bound;
 }
 
-/// Spawns the Linux StatusNotifierItem tray icon on `rt`.
-#[cfg(target_os = "linux")]
+/// Spawns the StatusNotifierItem tray icon on `rt` (Linux and *BSD desktops).
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 pub(super) fn spawn_tray(
     rt: &tokio::runtime::Handle,
     ctx: egui::Context,
@@ -357,7 +392,14 @@ pub(super) fn spawn_tray(
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "macos",
+    target_os = "windows",
+)))]
 pub(super) fn spawn_tray(
     _rt: &tokio::runtime::Handle,
     _ctx: egui::Context,
@@ -368,7 +410,12 @@ pub(super) fn spawn_tray(
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 struct VpnTray {
     state: TrayState,
     tx_cmd: std_mpsc::Sender<TrayCommand>,
@@ -376,7 +423,12 @@ struct VpnTray {
     active: Arc<AtomicBool>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 impl VpnTray {
     fn send(&self, cmd: TrayCommand) {
         let _ = self.tx_cmd.send(cmd);
@@ -384,7 +436,12 @@ impl VpnTray {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 impl ksni::Tray for VpnTray {
     fn id(&self) -> String {
         "p2p-vpn".into()

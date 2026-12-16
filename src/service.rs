@@ -1,5 +1,5 @@
-//! Cross-platform daemon integration (Linux systemd, macOS launchd, Windows SCM/Registry),
-//! tray autostart, and `dpvn:` URI scheme registration.
+//! Cross-platform daemon integration (Linux systemd, macOS launchd, *BSD rc.d,
+//! Windows SCM/Registry), tray autostart, and `dpvn:` URI scheme registration.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -13,6 +13,12 @@ pub const SYSTEMD_RUNTIME_UNIT_PATH: &str = "/run/systemd/system/p2p-vpn.service
 pub const LAUNCHD_DAEMON_LABEL: &str = "io.p2p-vpn.daemon";
 pub const LAUNCHD_DAEMON_PLIST_PATH: &str = "/Library/LaunchDaemons/io.p2p-vpn.daemon.plist";
 pub const LAUNCHD_AGENT_LABEL: &str = "io.p2p-vpn.ui";
+pub const BSD_RC_SERVICE_NAME: &str = "p2p_vpn";
+pub const FREEBSD_RC_SCRIPT_PATH: &str = "/usr/local/etc/rc.d/p2p_vpn";
+pub const OPENBSD_RC_SCRIPT_PATH: &str = "/etc/rc.d/p2p_vpn";
+pub const NETBSD_RC_SCRIPT_PATH: &str = "/etc/rc.d/p2p_vpn";
+pub const NETBSD_RC_CONF_PATH: &str = "/etc/rc.conf.d/p2p_vpn";
+pub const BSD_PID_PATH: &str = "/var/run/p2p-vpn.pid";
 pub const WINDOWS_SERVICE_NAME: &str = "p2p-vpn";
 pub const DESKTOP_ENTRY_NAME: &str = "p2p-vpn.desktop";
 pub const AUTOSTART_ENTRY_NAME: &str = "p2p-vpn-tray.desktop";
@@ -222,6 +228,140 @@ pub fn render_launchd_agent_plist(exe: &Path) -> String {
     )
 }
 
+fn sh_dquote_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '"' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn bsd_env_prefix(sock_uid: Option<u32>, sock_gid: Option<u32>) -> String {
+    match (sock_uid, sock_gid) {
+        (Some(uid), Some(gid)) => {
+            format!("/usr/bin/env P2P_VPN_SOCK_UID={uid} P2P_VPN_SOCK_GID={gid} ")
+        }
+        _ => String::new(),
+    }
+}
+
+/// Generates the FreeBSD `/usr/local/etc/rc.d/p2p_vpn` rc.d script.
+pub fn render_freebsd_rc_script(
+    exe: &Path,
+    config_path: &Path,
+    control_sock: &Path,
+    sock_uid: Option<u32>,
+    sock_gid: Option<u32>,
+) -> String {
+    let env_prefix = bsd_env_prefix(sock_uid, sock_gid);
+    format!(
+        "#!/bin/sh\n\
+         \n\
+         # PROVIDE: {BSD_RC_SERVICE_NAME}\n\
+         # REQUIRE: NETWORKING\n\
+         # KEYWORD: shutdown\n\
+         \n\
+         . /etc/rc.subr\n\
+         \n\
+         name=\"{BSD_RC_SERVICE_NAME}\"\n\
+         rcvar=\"{BSD_RC_SERVICE_NAME}_enable\"\n\
+         command=\"/usr/sbin/daemon\"\n\
+         pidfile=\"{BSD_PID_PATH}\"\n\
+         start_cmd=\"{BSD_RC_SERVICE_NAME}_start\"\n\
+         \n\
+         {BSD_RC_SERVICE_NAME}_start()\n\
+         {{\n\
+         \t/usr/sbin/daemon -f -r -S -T p2p-vpn -P \"${{pidfile}}\" -- {env_prefix}{} up --config {} --control-sock {}\n\
+         }}\n\
+         \n\
+         load_rc_config \"$name\"\n\
+         : ${{{BSD_RC_SERVICE_NAME}_enable:=NO}}\n\
+         run_rc_command \"$1\"\n",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(&config_path.to_string_lossy()),
+        shell_quote(&control_sock.to_string_lossy()),
+    )
+}
+
+/// Generates the OpenBSD `/etc/rc.d/p2p_vpn` rc.d script.
+pub fn render_openbsd_rc_script(
+    exe: &Path,
+    config_path: &Path,
+    control_sock: &Path,
+    sock_uid: Option<u32>,
+    sock_gid: Option<u32>,
+) -> String {
+    let flags = format!(
+        "up --config {} --control-sock {}",
+        shell_quote(&config_path.to_string_lossy()),
+        shell_quote(&control_sock.to_string_lossy()),
+    );
+    let rc_start = match (sock_uid, sock_gid) {
+        (Some(uid), Some(gid)) => format!(
+            "\nrc_start() {{\n\
+             \trc_exec \"env P2P_VPN_SOCK_UID={uid} P2P_VPN_SOCK_GID={gid} ${{daemon}} ${{daemon_flags}}\"\n\
+             }}\n"
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "#!/bin/ksh\n\
+         \n\
+         daemon=\"{}\"\n\
+         daemon_flags=\"{}\"\n\
+         \n\
+         . /etc/rc.d/rc.subr\n\
+         \n\
+         rc_bg=YES\n\
+         rc_reload=NO\n\
+         {rc_start}\n\
+         rc_cmd $1\n",
+        sh_dquote_escape(&exe.to_string_lossy()),
+        sh_dquote_escape(&flags),
+    )
+}
+
+/// Generates the NetBSD `/etc/rc.d/p2p_vpn` rc.d script.
+pub fn render_netbsd_rc_script(
+    exe: &Path,
+    config_path: &Path,
+    control_sock: &Path,
+    sock_uid: Option<u32>,
+    sock_gid: Option<u32>,
+) -> String {
+    let env_prefix = bsd_env_prefix(sock_uid, sock_gid);
+    format!(
+        "#!/bin/sh\n\
+         \n\
+         # PROVIDE: {BSD_RC_SERVICE_NAME}\n\
+         # REQUIRE: NETWORKING\n\
+         \n\
+         . /etc/rc.subr\n\
+         \n\
+         name=\"{BSD_RC_SERVICE_NAME}\"\n\
+         rcvar=\"${{name}}\"\n\
+         command=\"{}\"\n\
+         pidfile=\"{BSD_PID_PATH}\"\n\
+         start_cmd=\"{BSD_RC_SERVICE_NAME}_start\"\n\
+         \n\
+         {BSD_RC_SERVICE_NAME}_start()\n\
+         {{\n\
+         \t/usr/bin/nohup {env_prefix}{} up --config {} --control-sock {} </dev/null >/dev/null 2>&1 &\n\
+         \techo \"$!\" > \"${{pidfile}}\"\n\
+         }}\n\
+         \n\
+         load_rc_config \"$name\"\n\
+         run_rc_command \"$1\"\n",
+        sh_dquote_escape(&exe.to_string_lossy()),
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(&config_path.to_string_lossy()),
+        shell_quote(&control_sock.to_string_lossy()),
+    )
+}
+
 /// Formats the Windows `HKCU\Software\Classes\dpvn\shell\open\command` value.
 pub fn format_windows_uri_command(exe: &Path) -> String {
     format!("\"{}\" ui \"%1\"", exe.to_string_lossy())
@@ -281,7 +421,7 @@ pub fn current_uid_gid() -> Option<(u32, u32)> {
     Some((meta.uid(), meta.gid()))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn current_uid_gid() -> Option<(u32, u32)> {
     let u = Command::new("/usr/bin/id").arg("-u").output().ok()?;
     let g = Command::new("/usr/bin/id").arg("-g").output().ok()?;
@@ -293,9 +433,31 @@ pub fn current_uid_gid() -> Option<(u32, u32)> {
     Some((uid, gid))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(unix))]
 pub fn current_uid_gid() -> Option<(u32, u32)> {
     None
+}
+
+/// Resolves `(uid, gid)` for `DOAS_USER` when invoked via OpenBSD/BSD `doas`.
+#[cfg(unix)]
+pub fn doas_user_uid_gid() -> Option<(u32, u32)> {
+    let user = std::env::var("DOAS_USER").ok()?;
+    if user.is_empty() || user == "root" {
+        return None;
+    }
+    let id_bin = if Path::new("/usr/bin/id").is_file() {
+        "/usr/bin/id"
+    } else {
+        "id"
+    };
+    let u = Command::new(id_bin).args(["-u", "--", &user]).output().ok()?;
+    let g = Command::new(id_bin).args(["-g", "--", &user]).output().ok()?;
+    if !u.status.success() || !g.status.success() {
+        return None;
+    }
+    let uid = String::from_utf8_lossy(&u.stdout).trim().parse::<u32>().ok()?;
+    let gid = String::from_utf8_lossy(&g.stdout).trim().parse::<u32>().ok()?;
+    Some((uid, gid))
 }
 
 /// Resolves the desktop user `(uid, gid)` who should own the control socket.
@@ -306,6 +468,10 @@ pub fn resolve_socket_owner(explicit_uid: Option<u32>, explicit_gid: Option<u32>
     if let (Ok(u), Ok(g)) = (std::env::var("SUDO_UID"), std::env::var("SUDO_GID"))
         && let (Ok(u), Ok(g)) = (u.parse::<u32>(), g.parse::<u32>())
     {
+        return (Some(u), Some(g));
+    }
+    #[cfg(unix)]
+    if let Some((u, g)) = doas_user_uid_gid() {
         return (Some(u), Some(g));
     }
     if let Some((u, g)) = current_uid_gid()
@@ -356,6 +522,54 @@ pub fn probe_status() -> ServiceStatus {
                     o.status.success()
                         && String::from_utf8_lossy(&o.stdout).contains("state = running")
                 });
+        }
+    }
+    #[cfg(target_os = "freebsd")]
+    {
+        s.tray_autostart = autostart_entry_path().is_some_and(|p| p.exists());
+        s.uri_handler_installed = desktop_entry_path().is_some_and(|p| p.exists());
+        s.systemd_available = Path::new("/usr/sbin/service").exists();
+        s.installed = Path::new(FREEBSD_RC_SCRIPT_PATH).exists();
+        if s.systemd_available && s.installed {
+            s.active = Command::new("/usr/sbin/service")
+                .args([BSD_RC_SERVICE_NAME, "onestatus"])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            s.enabled = Command::new("/usr/sbin/service")
+                .args([BSD_RC_SERVICE_NAME, "enabled"])
+                .output()
+                .is_ok_and(|o| o.status.success());
+        }
+    }
+    #[cfg(target_os = "openbsd")]
+    {
+        s.tray_autostart = autostart_entry_path().is_some_and(|p| p.exists());
+        s.uri_handler_installed = desktop_entry_path().is_some_and(|p| p.exists());
+        s.systemd_available = Path::new("/usr/sbin/rcctl").exists();
+        s.installed = Path::new(OPENBSD_RC_SCRIPT_PATH).exists();
+        if s.systemd_available && s.installed {
+            s.active = Command::new("/usr/sbin/rcctl")
+                .args(["check", BSD_RC_SERVICE_NAME])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            s.enabled = Command::new("/usr/sbin/rcctl")
+                .args(["get", BSD_RC_SERVICE_NAME, "status"])
+                .output()
+                .is_ok_and(|o| o.status.success());
+        }
+    }
+    #[cfg(target_os = "netbsd")]
+    {
+        s.tray_autostart = autostart_entry_path().is_some_and(|p| p.exists());
+        s.uri_handler_installed = desktop_entry_path().is_some_and(|p| p.exists());
+        s.systemd_available = Path::new("/etc/rc.subr").exists();
+        s.installed = Path::new(NETBSD_RC_SCRIPT_PATH).exists();
+        if s.systemd_available && s.installed {
+            s.active = Command::new(NETBSD_RC_SCRIPT_PATH)
+                .arg("onestatus")
+                .output()
+                .is_ok_and(|o| o.status.success());
+            s.enabled = Path::new(NETBSD_RC_CONF_PATH).exists();
         }
     }
     #[cfg(target_os = "windows")]
@@ -609,12 +823,15 @@ impl Drop for Elevation {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 fn find_helper(name: &str) -> Option<PathBuf> {
     // On NixOS setuid wrappers live in `/run/wrappers/bin`, ahead of non-setuid store paths.
+    // On *BSD third-party tools live in `/usr/local/bin` (FreeBSD/OpenBSD) or `/usr/pkg/bin` (NetBSD).
     for candidate in [
         format!("/run/wrappers/bin/{name}"),
         format!("/usr/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("/usr/pkg/bin/{name}"),
         format!("/bin/{name}"),
     ] {
         let p = PathBuf::from(candidate);
@@ -631,19 +848,24 @@ fn find_helper(name: &str) -> Option<PathBuf> {
 
 /// Whether `sudo` is installed and usable for password-based elevation.
 pub fn sudo_available() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     {
         find_helper("sudo").is_some()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(unix))]
     {
         false
     }
 }
 
-/// Whether native OS elevation (`pkexec` on Linux, `osascript` admin sheet on macOS) is available.
+/// Whether native OS elevation (`pkexec` on Linux/*BSD, `osascript` admin sheet on macOS) is available.
 pub fn pkexec_available() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
     {
         find_helper("pkexec").is_some()
     }
@@ -651,7 +873,13 @@ pub fn pkexec_available() -> bool {
     {
         Path::new("/usr/bin/osascript").exists()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         false
     }
@@ -720,7 +948,48 @@ pub fn service_action_command(
                 };
                 (PathBuf::from("/bin/launchctl"), args)
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "freebsd")]
+            {
+                let verb = match action {
+                    ServiceAction::Start => "onestart",
+                    ServiceAction::Stop => "onestop",
+                    ServiceAction::Restart => "onerestart",
+                    _ => unreachable!(),
+                };
+                (
+                    PathBuf::from("/usr/sbin/service"),
+                    vec![BSD_RC_SERVICE_NAME.into(), verb.into()],
+                )
+            }
+            #[cfg(target_os = "openbsd")]
+            {
+                let verb = match action {
+                    ServiceAction::Start => "start",
+                    ServiceAction::Stop => "stop",
+                    ServiceAction::Restart => "restart",
+                    _ => unreachable!(),
+                };
+                (
+                    PathBuf::from("/usr/sbin/rcctl"),
+                    vec![verb.into(), BSD_RC_SERVICE_NAME.into()],
+                )
+            }
+            #[cfg(target_os = "netbsd")]
+            {
+                let verb = match action {
+                    ServiceAction::Start => "onestart",
+                    ServiceAction::Stop => "onestop",
+                    ServiceAction::Restart => "onerestart",
+                    _ => unreachable!(),
+                };
+                (PathBuf::from(NETBSD_RC_SCRIPT_PATH), vec![verb.into()])
+            }
+            #[cfg(not(any(
+                target_os = "macos",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+            )))]
             {
                 let verb = match action {
                     ServiceAction::Start => "start",
@@ -745,7 +1014,15 @@ pub fn format_sudo_command(
 ) -> String {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("p2p-vpn"));
     let (prog, args) = service_action_command(action, &exe, config_path, control_sock, true);
-    let mut out = format!("sudo {}", shell_quote(&prog.to_string_lossy()));
+    #[cfg(target_os = "openbsd")]
+    let prefix = if find_helper("sudo").is_none() && find_helper("doas").is_some() {
+        "doas"
+    } else {
+        "sudo"
+    };
+    #[cfg(not(target_os = "openbsd"))]
+    let prefix = "sudo";
+    let mut out = format!("{prefix} {}", shell_quote(&prog.to_string_lossy()));
     for a in args {
         out.push(' ');
         out.push_str(&shell_quote(&a.to_string_lossy()));
@@ -807,7 +1084,12 @@ pub fn classify_pkexec_failure(code: Option<i32>, detail: &str) -> ElevationErro
     ElevationError::Failed(msg)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn run_elevated_typed(
     prog: &Path,
     args: &[OsString],
@@ -886,7 +1168,12 @@ fn run_elevated_typed(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn run_elevated(prog: &Path, args: &[OsString], elevation: Elevation) -> Result<()> {
     if matches!(elevation, Elevation::Pkexec) {
         // Interactive CLI path: inherit stdio so `pkttyagent` works cleanly if no GUI agent runs.
@@ -910,7 +1197,13 @@ pub fn run_service_action_with(
     control_sock: &Path,
     elevation: Elevation,
 ) -> std::result::Result<(), ElevationError> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         let _ = (action, config_path, control_sock, elevation);
         Err(ElevationError::Failed(
@@ -986,7 +1279,12 @@ pub fn run_service_action_with(
             }
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
     {
         if is_root() {
             let res = match action {
@@ -1006,7 +1304,7 @@ pub fn run_service_action_with(
         run_elevated_typed(&prog, &args, elevation, true)
     }
 }
-/// Installs the OS background daemon (Linux systemd unit or macOS launchd daemon plist).
+/// Installs the OS background daemon (Linux systemd, macOS launchd, or *BSD rc.d).
 pub fn install_systemd_service(
     config_path: &Path,
     control_sock: &Path,
@@ -1015,7 +1313,13 @@ pub fn install_systemd_service(
     explicit_gid: Option<u32>,
     start_now: bool,
 ) -> Result<()> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         let _ = (
             config_path,
@@ -1026,6 +1330,88 @@ pub fn install_systemd_service(
             start_now,
         );
         bail!("background service install is not yet implemented on this OS");
+    }
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let exe = match explicit_exe {
+            Some(p) => p.to_path_buf(),
+            None => std::env::current_exe().context("locating p2p-vpn executable")?,
+        };
+        let (uid, gid) = resolve_socket_owner(explicit_uid, explicit_gid);
+        if !is_root() {
+            let (prog, args) = service_action_command(
+                ServiceAction::Install,
+                &exe,
+                config_path,
+                control_sock,
+                start_now,
+            );
+            return run_elevated(&prog, &args, Elevation::Pkexec);
+        }
+
+        #[cfg(target_os = "freebsd")]
+        {
+            let script = render_freebsd_rc_script(&exe, config_path, control_sock, uid, gid);
+            if let Some(dir) = Path::new(FREEBSD_RC_SCRIPT_PATH).parent() {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+            }
+            std::fs::write(FREEBSD_RC_SCRIPT_PATH, &script)
+                .with_context(|| format!("writing {FREEBSD_RC_SCRIPT_PATH}"))?;
+            std::fs::set_permissions(
+                FREEBSD_RC_SCRIPT_PATH,
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .with_context(|| format!("chmod {FREEBSD_RC_SCRIPT_PATH}"))?;
+            run_cmd(
+                Command::new("/usr/sbin/sysrc").arg(format!("{BSD_RC_SERVICE_NAME}_enable=YES")),
+                "sysrc enable",
+            )?;
+            if start_now {
+                control_systemd_service(ServiceAction::Restart)?;
+            }
+        }
+        #[cfg(target_os = "openbsd")]
+        {
+            let script = render_openbsd_rc_script(&exe, config_path, control_sock, uid, gid);
+            std::fs::write(OPENBSD_RC_SCRIPT_PATH, &script)
+                .with_context(|| format!("writing {OPENBSD_RC_SCRIPT_PATH}"))?;
+            std::fs::set_permissions(
+                OPENBSD_RC_SCRIPT_PATH,
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .with_context(|| format!("chmod {OPENBSD_RC_SCRIPT_PATH}"))?;
+            run_cmd(
+                Command::new("/usr/sbin/rcctl").args(["enable", BSD_RC_SERVICE_NAME]),
+                "rcctl enable",
+            )?;
+            if start_now {
+                control_systemd_service(ServiceAction::Restart)?;
+            }
+        }
+        #[cfg(target_os = "netbsd")]
+        {
+            let script = render_netbsd_rc_script(&exe, config_path, control_sock, uid, gid);
+            std::fs::write(NETBSD_RC_SCRIPT_PATH, &script)
+                .with_context(|| format!("writing {NETBSD_RC_SCRIPT_PATH}"))?;
+            std::fs::set_permissions(
+                NETBSD_RC_SCRIPT_PATH,
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .with_context(|| format!("chmod {NETBSD_RC_SCRIPT_PATH}"))?;
+            if let Some(dir) = Path::new(NETBSD_RC_CONF_PATH).parent() {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("creating {}", dir.display()))?;
+            }
+            std::fs::write(NETBSD_RC_CONF_PATH, format!("{BSD_RC_SERVICE_NAME}=YES\n"))
+                .with_context(|| format!("writing {NETBSD_RC_CONF_PATH}"))?;
+            if start_now {
+                control_systemd_service(ServiceAction::Restart)?;
+            }
+        }
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -1132,11 +1518,70 @@ pub fn install_systemd_service(
     }
 }
 
-/// Stops, disables, and removes `/etc/systemd/system/p2p-vpn.service`.
+/// Stops, disables, and removes the OS background service definition.
 pub fn uninstall_systemd_service() -> Result<()> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         bail!("background service uninstall is not yet implemented on this OS");
+    }
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        if !is_root() {
+            let exe = std::env::current_exe().context("locating p2p-vpn executable")?;
+            let (prog, args) = service_action_command(
+                ServiceAction::Uninstall,
+                &exe,
+                Path::new(""),
+                Path::new(""),
+                false,
+            );
+            return run_elevated(&prog, &args, Elevation::Pkexec);
+        }
+        #[cfg(target_os = "freebsd")]
+        {
+            let _ = Command::new("/usr/sbin/service")
+                .args([BSD_RC_SERVICE_NAME, "onestop"])
+                .output();
+            let _ = Command::new("/usr/sbin/sysrc")
+                .args(["-x", &format!("{BSD_RC_SERVICE_NAME}_enable")])
+                .output();
+            if Path::new(FREEBSD_RC_SCRIPT_PATH).exists() {
+                std::fs::remove_file(FREEBSD_RC_SCRIPT_PATH)
+                    .with_context(|| format!("removing {FREEBSD_RC_SCRIPT_PATH}"))?;
+            }
+        }
+        #[cfg(target_os = "openbsd")]
+        {
+            let _ = Command::new("/usr/sbin/rcctl")
+                .args(["stop", BSD_RC_SERVICE_NAME])
+                .output();
+            let _ = Command::new("/usr/sbin/rcctl")
+                .args(["disable", BSD_RC_SERVICE_NAME])
+                .output();
+            if Path::new(OPENBSD_RC_SCRIPT_PATH).exists() {
+                std::fs::remove_file(OPENBSD_RC_SCRIPT_PATH)
+                    .with_context(|| format!("removing {OPENBSD_RC_SCRIPT_PATH}"))?;
+            }
+        }
+        #[cfg(target_os = "netbsd")]
+        {
+            if Path::new(NETBSD_RC_SCRIPT_PATH).exists() {
+                let _ = Command::new(NETBSD_RC_SCRIPT_PATH).arg("onestop").output();
+                std::fs::remove_file(NETBSD_RC_SCRIPT_PATH)
+                    .with_context(|| format!("removing {NETBSD_RC_SCRIPT_PATH}"))?;
+            }
+            if Path::new(NETBSD_RC_CONF_PATH).exists() {
+                std::fs::remove_file(NETBSD_RC_CONF_PATH)
+                    .with_context(|| format!("removing {NETBSD_RC_CONF_PATH}"))?;
+            }
+        }
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -1199,12 +1644,30 @@ pub fn uninstall_systemd_service() -> Result<()> {
     }
 }
 
-/// Runs `start`, `stop`, or `restart` on `p2p-vpn.service` (via `pkexec` when unprivileged).
+/// Runs `start`, `stop`, or `restart` on the OS background service.
 pub fn control_systemd_service(action: ServiceAction) -> Result<()> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    )))]
     {
         let _ = action;
         bail!("background service control is not yet implemented on this OS");
+    }
+    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    {
+        if matches!(action, ServiceAction::Install | ServiceAction::Uninstall) {
+            bail!("use install_systemd_service / uninstall_systemd_service");
+        }
+        let (prog, args) =
+            service_action_command(action, Path::new(""), Path::new(""), Path::new(""), false);
+        if !is_root() {
+            return run_elevated(&prog, &args, Elevation::Pkexec);
+        }
+        run_cmd(Command::new(&prog).args(&args), &prog.to_string_lossy())
     }
     #[cfg(target_os = "macos")]
     {
@@ -1389,5 +1852,32 @@ mod tests {
             format_windows_autostart_command(exe),
             r#""C:\Program Files\p2p-vpn\p2p-vpn.exe" ui --minimized"#
         );
+    }
+
+    #[test]
+    fn renders_bsd_rc_scripts_with_quoting_and_socket_owner() {
+        let exe = Path::new("/usr/local/bin/p2p-vpn");
+        let cfg = Path::new("/home/alice/my cfg/config.toml");
+        let sock = Path::new("/var/run/p2p-vpn.sock");
+
+        let freebsd = render_freebsd_rc_script(exe, cfg, sock, Some(1001), Some(1001));
+        assert!(freebsd.contains("# PROVIDE: p2p_vpn\n"));
+        assert!(freebsd.contains("rcvar=\"p2p_vpn_enable\"\n"));
+        assert!(freebsd.contains("/usr/sbin/daemon -f -r -S -T p2p-vpn -P \"${pidfile}\" -- "));
+        assert!(freebsd.contains("P2P_VPN_SOCK_UID=1001 P2P_VPN_SOCK_GID=1001"));
+        assert!(freebsd.contains("'/home/alice/my cfg/config.toml'"));
+
+        let openbsd = render_openbsd_rc_script(exe, cfg, sock, Some(1000), Some(1000));
+        assert!(openbsd.starts_with("#!/bin/ksh\n"));
+        assert!(openbsd.contains("rc_bg=YES\n"));
+        assert!(openbsd.contains("daemon=\"/usr/local/bin/p2p-vpn\"\n"));
+        assert!(openbsd.contains("'/home/alice/my cfg/config.toml'"));
+        assert!(openbsd.contains("env P2P_VPN_SOCK_UID=1000 P2P_VPN_SOCK_GID=1000"));
+        assert!(openbsd.contains("rc_cmd $1\n"));
+
+        let netbsd = render_netbsd_rc_script(exe, cfg, sock, None, None);
+        assert!(netbsd.contains("# PROVIDE: p2p_vpn\n"));
+        assert!(netbsd.contains("/usr/bin/nohup /usr/local/bin/p2p-vpn up --config '/home/alice/my cfg/config.toml'"));
+        assert!(!netbsd.contains("P2P_VPN_SOCK_UID"));
     }
 }

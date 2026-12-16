@@ -433,8 +433,12 @@ impl VpnApp {
         // Native Wayland cannot hide or restore a winit window. Keep the menu,
         // but never intercept Close when there's no reliable way to reopen it.
         cfg!(any(target_os = "macos", target_os = "windows"))
-            || (cfg!(target_os = "linux")
-                && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            || (cfg!(any(
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+            )) && std::env::var_os("WAYLAND_DISPLAY").is_none()
                 && std::env::var_os("WAYLAND_SOCKET").is_none())
     }
 

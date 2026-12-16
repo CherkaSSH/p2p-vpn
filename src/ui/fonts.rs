@@ -2,7 +2,12 @@
 
 use super::*;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn find_system_font(patterns: &[&str]) -> Option<Vec<u8>> {
     for pat in patterns {
         let out = std::process::Command::new("fc-match")
@@ -103,10 +108,20 @@ fn find_platform_fonts() -> PlatformFonts {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 type FontPaths = [Option<PathBuf>; 3];
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn font_cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -120,7 +135,12 @@ fn font_cache_path() -> Option<PathBuf> {
     Some(base.join("p2p-vpn/fonts-v1.json"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn cached_fonts(path: &Path) -> Option<PlatformFonts> {
     // Re-check installed families daily, or immediately if a face disappeared.
     let meta = path.symlink_metadata().ok()?;
@@ -144,7 +164,12 @@ fn cached_fonts(path: &Path) -> Option<PlatformFonts> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+))]
 fn find_platform_fonts() -> PlatformFonts {
     let cache = font_cache_path();
     if let Some(fonts) = cache.as_deref().and_then(cached_fonts) {
@@ -213,7 +238,14 @@ fn find_platform_fonts() -> PlatformFonts {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "macos",
+    target_os = "windows",
+)))]
 fn find_platform_fonts() -> PlatformFonts {
     PlatformFonts {
         body: None,
@@ -236,7 +268,12 @@ fn find_cjk_font() -> Option<(Vec<u8>, u32)> {
         return windows_font_paths(&["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"])
             .map(|b| (b, 0));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
     {
         if let Some(bytes) = find_system_font(&[
             "IBM Plex Sans SC:style=Regular",
@@ -268,7 +305,14 @@ fn find_cjk_font() -> Option<(Vec<u8>, u32)> {
             .map_or(0, |v| v & 0xffff);
         std::fs::read(path).ok().map(|b| (b, idx))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "macos",
+        target_os = "windows",
+    )))]
     {
         None
     }

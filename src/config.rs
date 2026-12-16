@@ -366,9 +366,13 @@ pub fn default_config_path() -> PathBuf {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Ok(user) = std::env::var("SUDO_USER") {
+        let escalated_user = ["SUDO_USER", "DOAS_USER"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok())
+            .filter(|u| !u.is_empty() && u != "root");
+        if let Some(user) = escalated_user {
             let root_cfg = Path::new("/root/.config/p2p-vpn/config.toml");
-            if !user.is_empty() && user != "root" && !root_cfg.exists() {
+            if !root_cfg.exists() {
                 return PathBuf::from(format!("/home/{user}/.config/p2p-vpn/config.toml"));
             }
         }
@@ -381,23 +385,34 @@ pub fn default_config_path() -> PathBuf {
     }
 }
 
+#[cfg(unix)]
+fn system_run_dir() -> &'static Path {
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    )) {
+        Path::new("/var/run")
+    } else {
+        Path::new("/run")
+    }
+}
+
 /// Default system-service control socket path per OS.
 pub fn default_service_control_socket_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         PathBuf::from(r"\\.\pipe\p2p-vpn")
     }
-    #[cfg(target_os = "macos")]
-    {
-        PathBuf::from("/var/run/p2p-vpn.sock")
-    }
     #[cfg(target_os = "linux")]
     {
         PathBuf::from("/run/p2p-vpn/control.sock")
     }
-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
-        PathBuf::from("/run/p2p-vpn.sock")
+        system_run_dir().join("p2p-vpn.sock")
     }
 }
 
@@ -412,11 +427,7 @@ pub fn default_control_socket_path() -> PathBuf {
     }
     #[cfg(unix)]
     {
-        let run_dir = if cfg!(target_os = "macos") {
-            Path::new("/var/run")
-        } else {
-            Path::new("/run")
-        };
+        let run_dir = system_run_dir();
         let probe = run_dir.join(format!(".p2p-vpn-probe-{}", std::process::id()));
         if std::fs::File::create(&probe).is_ok() {
             let _ = std::fs::remove_file(&probe);
@@ -502,11 +513,7 @@ pub fn profile_control_socket_path(profile: &str) -> Result<PathBuf, VpnError> {
     }
     #[cfg(unix)]
     {
-        let run_dir = if cfg!(target_os = "macos") {
-            Path::new("/var/run")
-        } else {
-            Path::new("/run")
-        };
+        let run_dir = system_run_dir();
         let probe = run_dir.join(format!(".p2p-vpn-probe-{}", std::process::id()));
         if std::fs::File::create(&probe).is_ok() {
             let _ = std::fs::remove_file(&probe);
@@ -525,11 +532,7 @@ pub fn profile_client_socket_path(profile: &str) -> Result<PathBuf, VpnError> {
     }
     #[cfg(unix)]
     {
-        let svc = if cfg!(target_os = "macos") {
-            PathBuf::from(format!("/var/run/p2p-vpn-{clean}.sock"))
-        } else {
-            PathBuf::from(format!("/run/p2p-vpn-{clean}.sock"))
-        };
+        let svc = system_run_dir().join(format!("p2p-vpn-{clean}.sock"));
         if svc.exists() {
             return Ok(svc);
         }
