@@ -114,16 +114,22 @@ pub(super) fn render_health_kpi(
         p.amber
     };
     fixed_card(ui, width, height, accent, |ui, _| {
-        let direct = body_text(d.direct.fmt(s.direct_addrs.len() as u64), 11.0).color(p.text_muted);
-        let lbl = card_header(ui, d.mesh_health, direct);
-        if !s.direct_addrs.is_empty() {
-            let hover = s
-                .direct_addrs
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
-            lbl.on_hover_text(hover);
+        let direct = s.peers.iter().filter(|peer| {
+            peer.state == "connected" && peer.path.as_deref().is_some_and(|p| p.starts_with("direct"))
+        });
+        let count = direct.clone().count();
+        let detail = body_text(d.direct.fmt(count as u64), 11.0).color(p.text_muted);
+        let lbl = card_header(ui, d.mesh_health, detail);
+        if count > 0 {
+            lbl.on_hover_ui(|ui| {
+                for peer in direct {
+                    if let Some(ip) = peer.ip {
+                        ui.label(format!("{}  {ip}", peer.hostname));
+                    } else {
+                        ui.label(&peer.hostname);
+                    }
+                }
+            });
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {

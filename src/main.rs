@@ -45,7 +45,11 @@ fn main() -> anyhow::Result<()> {
             minimized,
             uri,
         } => {
-            let (config, control_sock) = profile_paths(config, control_sock)?;
+            // The desktop worker re-resolves named sockets as daemons start.
+            let (config, control_sock) = match (&profile, config) {
+                (Some(name), None) => (Some(p2p_vpn::config::profile_config_path(name)?), control_sock),
+                (_, config) => profile_paths(config, control_sock)?,
+            };
             ui::run(rt.handle().clone(), config, control_sock, minimized, uri)
         }
         cli::Command::Tui {

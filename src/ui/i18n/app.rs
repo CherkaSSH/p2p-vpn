@@ -1,12 +1,18 @@
 //! Strings for the app shell: sidebar navigation, status, toasts, shortcuts overlay.
 
 pub struct App {
+    pub mesh: &'static str,
+    pub default_mesh: &'static str,
+    pub add_mesh: &'static str,
+    pub profile_hint: &'static str,
+    pub remove_peer: &'static str,
+    pub mesh_conflict: &'static str,
+    pub profile_service: &'static str,
     /// Subtitle under the product name.
     pub tagline: &'static str,
     pub status_offline: &'static str,
     pub status_unconfigured: &'static str,
     pub unconfigured_hint: &'static str,
-    /// Sidebar section heading (rendered as-is; uppercase where the script has case).
     pub workspace: &'static str,
     pub nav_overview: &'static str,
     pub nav_invite: &'static str,
@@ -63,6 +69,13 @@ pub struct App {
 }
 
 pub const EN: App = App {
+    mesh: "Mesh",
+    default_mesh: "Default",
+    add_mesh: "Add mesh",
+    profile_hint: "New profile name",
+    remove_peer: "Remove {} from this device and block reconnection? You can unblock it in Settings.",
+    mesh_conflict: "The subnet or interface overlaps with {}. Choose a different one to run both meshes.",
+    profile_service: "This mesh runs independently until stopped or the computer restarts.",
     tagline: "L3 QUIC Mesh",
     status_offline: "Daemon offline",
     status_unconfigured: "Not configured",
@@ -120,6 +133,13 @@ pub const EN: App = App {
 };
 
 pub const RU: App = App {
+    mesh: "Сеть",
+    default_mesh: "Основная",
+    add_mesh: "Добавить сеть",
+    profile_hint: "Имя нового профиля",
+    remove_peer: "Удалить {} на этом устройстве и запретить повторное подключение? Разблокировать можно в настройках.",
+    mesh_conflict: "Подсеть или интерфейс совпадает с {}. Для одновременной работы выберите другие.",
+    profile_service: "Эта сеть работает независимо до остановки или перезагрузки компьютера.",
     tagline: "L3-сеть на QUIC",
     status_offline: "Демон недоступен",
     status_unconfigured: "Не настроено",
@@ -177,6 +197,13 @@ pub const RU: App = App {
 };
 
 pub const UK: App = App {
+    mesh: "Мережа",
+    default_mesh: "Основна",
+    add_mesh: "Додати мережу",
+    profile_hint: "Назва нового профілю",
+    remove_peer: "Видалити {} на цьому пристрої та заборонити повторне підключення? Розблокувати можна в налаштуваннях.",
+    mesh_conflict: "Підмережа або інтерфейс збігається з {}. Для одночасної роботи виберіть інші.",
+    profile_service: "Ця мережа працює незалежно до зупинки або перезавантаження комп’ютера.",
     tagline: "L3-мережа на QUIC",
     status_offline: "Демон недоступний",
     status_unconfigured: "Не налаштовано",
@@ -234,6 +261,13 @@ pub const UK: App = App {
 };
 
 pub const DE: App = App {
+    mesh: "Netz",
+    default_mesh: "Standard",
+    add_mesh: "Netz hinzufügen",
+    profile_hint: "Neuer Profilname",
+    remove_peer: "{} auf diesem Gerät entfernen und weitere Verbindungen sperren? Die Sperre lässt sich in den Einstellungen aufheben.",
+    mesh_conflict: "Subnetz oder Schnittstelle überschneidet sich mit {}. Für den Parallelbetrieb eine andere Auswahl treffen.",
+    profile_service: "Dieses Netz läuft unabhängig bis zum Stoppen oder Neustart des Computers.",
     tagline: "L3-Mesh über QUIC",
     status_offline: "Daemon offline",
     status_unconfigured: "Nicht eingerichtet",
@@ -291,6 +325,13 @@ pub const DE: App = App {
 };
 
 pub const ES: App = App {
+    mesh: "Red",
+    default_mesh: "Principal",
+    add_mesh: "Añadir red",
+    profile_hint: "Nuevo perfil",
+    remove_peer: "¿Quitar {} de este dispositivo y bloquear la reconexión? Puedes desbloquearlo en Ajustes.",
+    mesh_conflict: "La subred o interfaz coincide con {}. Elige otra para usar ambas redes a la vez.",
+    profile_service: "Esta red funciona de forma independiente hasta que la detengas o reinicies el equipo.",
     tagline: "Malla L3 sobre QUIC",
     status_offline: "Daemon inactivo",
     status_unconfigured: "Sin configurar",
@@ -348,6 +389,13 @@ pub const ES: App = App {
 };
 
 pub const FR: App = App {
+    mesh: "Réseau",
+    default_mesh: "Principal",
+    add_mesh: "Ajouter un réseau",
+    profile_hint: "Nom du nouveau profil",
+    remove_peer: "Retirer {} de cet appareil et bloquer la reconnexion ? Vous pouvez le débloquer dans les paramètres.",
+    mesh_conflict: "Le sous-réseau ou l’interface chevauche {}. Changez-le pour utiliser les deux réseaux ensemble.",
+    profile_service: "Ce réseau fonctionne indépendamment jusqu’à son arrêt ou au redémarrage de l’ordinateur.",
     tagline: "Maillage L3 QUIC",
     status_offline: "Démon hors ligne",
     status_unconfigured: "Non configuré",
@@ -405,6 +453,13 @@ pub const FR: App = App {
 };
 
 pub const ZH: App = App {
+    mesh: "网络",
+    default_mesh: "默认",
+    add_mesh: "添加网络",
+    profile_hint: "新配置名称",
+    remove_peer: "从此设备移除 {} 并阻止重新连接？可以在设置中解除阻止。",
+    mesh_conflict: "子网或接口与 {} 冲突。请选择其他子网或接口以同时运行两个网络。",
+    profile_service: "此网络独立运行，直到停止或重启计算机。",
     tagline: "L3 QUIC 网状网络",
     status_offline: "守护进程离线",
     status_unconfigured: "未配置",

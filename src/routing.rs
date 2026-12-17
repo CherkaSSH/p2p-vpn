@@ -193,6 +193,8 @@ pub struct ActiveConn {
     pub bulk: ArcSwapOption<BulkTxPool>,
     /// Cancels all bulk lanes belonging to this primary connection.
     pub bulk_cancel: CancellationToken,
+    /// Last peer exchange received on this connection, for the local topology view only.
+    pub(crate) advertised: Mutex<Vec<[u8; 32]>>,
     server_lanes: Mutex<ServerLaneCollector>,
 }
 
@@ -1028,6 +1030,7 @@ impl PeerRegistry {
                 primary_ekm,
                 bulk: ArcSwapOption::empty(),
                 bulk_cancel: bulk_cancel.clone(),
+                advertised: Mutex::new(Vec::new()),
                 server_lanes: Mutex::new(ServerLaneCollector::default()),
             })
         };

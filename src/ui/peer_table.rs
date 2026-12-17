@@ -402,8 +402,18 @@ pub(super) fn paint_peer_row(
     }
 }
 
-pub(super) fn paint_peer_inspector(ui: &mut egui::Ui, p: &PeerStatus, now_ms: u64) -> Option<String> {
-    let mut copied = None;
+pub(super) enum PeerInspectorAction {
+    None,
+    CopyId(String),
+    RemovePeer(String),
+}
+
+pub(super) fn paint_peer_inspector(
+    ui: &mut egui::Ui,
+    p: &PeerStatus,
+    now_ms: u64,
+) -> PeerInspectorAction {
+    let mut action = PeerInspectorAction::None;
     let c = &p.counters;
     let t = &tr().peers;
 
@@ -413,14 +423,29 @@ pub(super) fn paint_peer_inspector(ui: &mut egui::Ui, p: &PeerStatus, now_ms: u6
         .inner_margin(Margin::symmetric(20, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 card_kicker(ui, t.inspector_endpoint_id);
                 status_pill(ui, legible(state_color(&p.state)), state_label(&p.state));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, t.copy_id).clicked() {
-                        copied = Some(p.endpoint_id.clone());
-                    }
-                });
+                if secondary_button(ui, t.copy_id).clicked() {
+                    action = PeerInspectorAction::CopyId(p.endpoint_id.clone());
+                }
+                let remove = danger_ghost_button(ui, tr().forms.remove);
+                egui::Popup::menu(&remove)
+                    .id(remove.id.with(&p.endpoint_id))
+                    .width(268.0)
+                    .show(|ui| {
+                        let label = format!("{} ({})", p.hostname, short_id(&p.endpoint_id));
+                        ui.label(fill(tr().app.remove_peer, &[&label]));
+                        ui.horizontal_wrapped(|ui| {
+                            if secondary_button(ui, tr().app.priv_cancel).clicked() {
+                                ui.close();
+                            }
+                            if danger_ghost_button(ui, tr().forms.remove).clicked() {
+                                action = PeerInspectorAction::RemovePeer(p.endpoint_id.clone());
+                                ui.close();
+                            }
+                        });
+                    });
             });
             ui.add_space(4.0);
             ui.add(
@@ -445,7 +470,7 @@ pub(super) fn paint_peer_inspector(ui: &mut egui::Ui, p: &PeerStatus, now_ms: u6
                     ui.add_space(gap.y);
                 }
                 let row_end = (idx + cols).min(count);
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = gap;
                     for slot in idx..row_end {
                         ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
@@ -464,7 +489,7 @@ pub(super) fn paint_peer_inspector(ui: &mut egui::Ui, p: &PeerStatus, now_ms: u6
             }
         });
 
-    copied
+    action
 }
 
 /// Slim upload/download proportion bar with percentage + byte captions underneath.

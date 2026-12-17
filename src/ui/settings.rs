@@ -364,13 +364,18 @@ impl VpnApp {
             ui.label(semibold(service_label, 13.0).color(p.text_primary));
             status_pill(ui, pill_col, pill_txt);
         });
-        ui.add(egui::Label::new(body_text(s.service_desc, 12.0).color(p.text_secondary)).wrap());
+        let desc = if self.meshes.active.is_some() {
+            tr().app.profile_service
+        } else {
+            s.service_desc
+        };
+        ui.add(egui::Label::new(body_text(desc, 12.0).color(p.text_secondary)).wrap());
         ui.add_space(8.0);
 
         if st.systemd_available {
             let has_cfg = self.config_path.exists() || self.local_config.is_some();
             let mut act: Option<ServiceAction> = None;
-            ui.add_enabled_ui(!self.service_busy, |ui| {
+            ui.add_enabled_ui(!self.service_busy && (self.meshes.active.is_none() || has_cfg || st.active), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                     if !st.installed {
@@ -389,13 +394,13 @@ impl VpnApp {
                             if secondary_button(ui, s.service_stop).clicked() {
                                 act = Some(ServiceAction::Stop);
                             }
-                            if secondary_button(ui, s.service_restart).clicked() {
+                            if self.meshes.active.is_none() && secondary_button(ui, s.service_restart).clicked() {
                                 act = Some(ServiceAction::Restart);
                             }
                         } else if primary_button(ui, s.service_start).clicked() {
                             act = Some(ServiceAction::Start);
                         }
-                        if danger_ghost_button(ui, s.service_uninstall).clicked() {
+                        if self.meshes.active.is_none() && danger_ghost_button(ui, s.service_uninstall).clicked() {
                             act = Some(ServiceAction::Uninstall);
                         }
                     }

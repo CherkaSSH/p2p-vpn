@@ -97,6 +97,7 @@ pub(crate) mod i18n;
 mod invite;
 pub(crate) mod logic;
 mod peer_table;
+mod profiles;
 mod security;
 pub(crate) mod settings;
 mod setup;
@@ -335,11 +336,17 @@ impl Drop for PrivilegePrompt {
     }
 }
 
+struct Desktop {
+    rt: tokio::runtime::Handle,
+    initialized: bool,
+}
+
 struct VpnApp {
     config_path: PathBuf,
     is_default_config: bool,
     explicit_sock: Option<PathBuf>,
     last_sock: PathBuf,
+    meshes: profiles::MeshPicker,
 
     tx_cmd: tokio_mpsc::UnboundedSender<WorkerCmd>,
     rx_ev: std_mpsc::Receiver<WorkerEvent>,
@@ -382,7 +389,7 @@ struct VpnApp {
     show_shortcuts: bool,
 
     // System tray and service state
-    desktop_init: Option<tokio::runtime::Handle>,
+    desktop: Option<Desktop>,
     tray_rx: Option<std_mpsc::Receiver<tray::TrayCommand>>,
     tray_handle: Option<tray::TrayHandle>,
     uri_sock_bound: Arc<AtomicBool>,

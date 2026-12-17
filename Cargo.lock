@@ -4077,6 +4077,7 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "ksni",
+ "netdev",
  "postcard",
  "rand 0.9.5",
  "ratatui",

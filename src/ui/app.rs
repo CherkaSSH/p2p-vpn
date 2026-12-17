@@ -12,20 +12,16 @@ impl VpnApp {
         start_minimized: bool,
         initial_uri: Option<String>,
     ) -> Self {
-        let (tx_cmd, rx_cmd) = tokio_mpsc::unbounded_channel();
-        let (tx_ev, rx_ev) = std_mpsc::channel();
         let cancel = CancellationToken::new();
-
-        spawn_worker(
-            &rt,
-            ctx.clone(),
-            explicit_sock.clone(),
-            rx_cmd,
-            tx_ev,
-            cancel.clone(),
-        );
-
-        let last_sock = resolve_sock(explicit_sock.as_deref());
+        let meshes = profiles::MeshPicker::new(&config_path, is_default_config, explicit_sock.as_deref());
+        let target = meshes.target();
+        let last_sock = target.socket();
+        let explicit_sock = if meshes.active.is_some() {
+            Some(last_sock.clone())
+        } else {
+            explicit_sock
+        };
+        let (tx_cmd, rx_ev) = spawn_worker(&rt, ctx.clone(), target, cancel.clone());
         let settings_path = UiSettings::default_path();
         let settings = UiSettings::load(settings_path.as_deref());
         i18n::set_lang(settings.lang);
@@ -47,12 +43,13 @@ impl VpnApp {
             is_default_config,
             explicit_sock,
             last_sock,
+            meshes,
             tx_cmd,
             rx_ev,
             cancel: cancel.clone(),
             tab: Tab::Dashboard,
             setup_mode: SetupMode::Init,
-            peer_view: PeerViewMode::List,
+            peer_view: PeerViewMode::Topology,
             status: None,
             last_error: None,
             tracker: ThroughputTracker::default(),
@@ -75,7 +72,7 @@ impl VpnApp {
             applied: None,
             activity: ActivityLog::default(),
             show_shortcuts: false,
-            desktop_init: Some(rt.clone()),
+            desktop: Some(Desktop { rt: rt.clone(), initialized: false }),
             tray_rx: Some(tray_rx),
             tray_handle: None,
             uri_sock_bound,
@@ -87,6 +84,7 @@ impl VpnApp {
             service_busy: false,
             privilege_prompt: None,
         };
+        app.prepare_profile();
         if let Some(uri) = initial_uri {
             app.handle_open_uri(uri);
         }
@@ -96,6 +94,24 @@ impl VpnApp {
         app.tray_handle = tray::spawn_tray(&rt, ctx, initial_tray.clone(), tray_tx, cancel);
         app.last_tray_state = Some(initial_tray);
         app
+    }
+
+    pub(super) fn remove_live_peer(&mut self, endpoint_id: String) {
+        let label = short_id(&endpoint_id);
+        if self.local_config.as_ref().is_some_and(|cfg| {
+            cfg.peers.iter().any(|peer| peer.endpoint_id == endpoint_id)
+        }) {
+            match remove_static_peer(&self.config_path, &endpoint_id) {
+                Ok(cfg) => self.local_config = Some(cfg),
+                Err(e) => {
+                    self.notify_err(e.to_string());
+                    return;
+                }
+            }
+        }
+        self.selected_peer = None;
+        self.invalidate_invite();
+        self.deny_peer_ui(endpoint_id, &label);
     }
 
     pub(super) fn reload_disk_state(&mut self) {
@@ -173,6 +189,17 @@ impl VpnApp {
         if self.service_busy || self.privilege_prompt.is_some() {
             return;
         }
+        if self.meshes.active.is_some()
+            && (!cfg!(target_os = "linux") || !matches!(action, ServiceAction::Start | ServiceAction::Stop))
+        {
+            return;
+        }
+        if matches!(action, ServiceAction::Start | ServiceAction::Install | ServiceAction::Restart)
+            && let Some(conflict) = self.mesh_conflict()
+        {
+            self.notify_err(conflict);
+            return;
+        }
         let sock = self
             .explicit_sock
             .clone()
@@ -199,6 +226,17 @@ impl VpnApp {
     ) {
         self.show_shortcuts = false;
         let command_preview = service::format_sudo_command(action, &self.config_path, &sock);
+        #[cfg(target_os = "linux")]
+        let command_preview = match self.meshes.active.as_deref() {
+            Some(name) => match service::ProfileCommand::new(name, action, &self.config_path, &sock) {
+                Ok(command) => command.preview(),
+                Err(e) => {
+                    self.notify_err(e.to_string());
+                    return;
+                }
+            },
+            None => command_preview,
+        };
         self.privilege_prompt = Some(PrivilegePrompt {
             action,
             config_path: self.config_path.clone(),
@@ -239,6 +277,7 @@ impl VpnApp {
     }
 
     pub(super) fn refresh_all(&mut self) {
+        self.meshes.refresh();
         self.reload_disk_state();
         let _ = self.tx_cmd.send(WorkerCmd::RefreshStatus);
         let _ = self.tx_cmd.send(WorkerCmd::RefreshService);
@@ -253,6 +292,11 @@ impl VpnApp {
                 WorkerEvent::Status { sock, status, at } => {
                     self.last_sock = sock;
                     let came_online = self.status.is_none();
+                    if self.selected_peer.as_ref().is_some_and(|id| {
+                        !status.peers.iter().any(|peer| &peer.endpoint_id == id)
+                    }) {
+                        self.selected_peer = None;
+                    }
                     self.tracker.record(at, &status);
                     let toast = self
                         .activity
@@ -684,6 +728,7 @@ impl VpnApp {
                     Color32::TRANSPARENT,
                 );
 
+                let mut switch = None;
                 if compact {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let brand = ui.vertical_centered(|ui| {
@@ -693,10 +738,15 @@ impl VpnApp {
                     ui.painter().circle_filled(brand.rect.center() + Vec2::splat(12.0), 3.5, wash_color);
                     brand.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, status_label));
                     let mut copy = None;
-                    egui::Popup::menu(&brand).show(|ui| {
+                    egui::Popup::menu(&brand)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
                         ui.set_max_width(300.0);
+                        ScrollArea::vertical().max_height(screen.height() - 32.0).show(ui, |ui| {
                         ui.label(semibold(status_label, 13.0).color(wash_color));
                         ui.label(sub_label);
+                        ui.separator();
+                        switch = self.meshes.menu(ui, self.service_busy);
                         ui.separator();
                         if let Some(ip) = self.status.as_ref().map(|s| s.local_ip)
                             .or_else(|| self.local_config.as_ref().map(|c| c.interface.ip))
@@ -713,11 +763,13 @@ impl VpnApp {
                                 copy = Some((path, what));
                             }
                         }
+                        });
                     });
                     brand.on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!("{status_label}\n{sub_label}"));
                     if let Some((text, what)) = copy {
                         self.copy_with_toast(ui.ctx(), text, what);
+                        egui::Popup::close_all(ui.ctx());
                     }
                 } else {
                 ui.horizontal(|ui| {
@@ -762,10 +814,17 @@ impl VpnApp {
                     });
 
                 ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(semibold(t.workspace, 10.0).color(p.text_muted)).truncate(),
-                );
-
+                egui::ComboBox::from_id_salt("mesh_profile_switcher")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(format!("{}: {}", t.mesh, self.meshes.label()))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, |ui| {
+                        switch = self.meshes.menu(ui, self.service_busy);
+                    });
+                }
+                if let Some(choice) = switch {
+                    self.switch_profile(ui.ctx(), choice);
                 }
                 let online_badge = self.status.as_ref().map(|s| {
                     s.peers
@@ -1450,7 +1509,10 @@ impl VpnApp {
                 bounds.max.x -= gutter;
                 // Scroll fades read the background from the UI stack, not the framebuffer.
                 let stack = egui::UiStackInfo::default().with_frame(canvas.fill(pal().bg_canvas));
-                let content = egui::UiBuilder::new().max_rect(bounds).ui_stack_info(stack);
+                let content = egui::UiBuilder::new()
+                    .id_salt(&self.config_path)
+                    .max_rect(bounds)
+                    .ui_stack_info(stack);
                 ui.scope_builder(content, |ui| {
                     ScrollArea::vertical()
                         .id_salt(self.tab as u8)
@@ -1491,12 +1553,13 @@ impl eframe::App for VpnApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Leave the first frame to the renderer. This also runs when the
         // window is hidden, so minimized launches still register the URI.
-        if self.desktop_init.is_some() {
+        if let Some(desktop) = &mut self.desktop && !desktop.initialized {
             if ctx.cumulative_frame_nr() == 0 {
                 ctx.request_repaint();
-            } else if let Some(rt) = self.desktop_init.take() {
+            } else {
+                desktop.initialized = true;
                 let tx = self.tx_cmd.clone();
-                rt.spawn_blocking(move || {
+                desktop.rt.spawn_blocking(move || {
                     let _ = service::ensure_desktop_integration();
                     let _ = tx.send(WorkerCmd::RefreshService);
                 });

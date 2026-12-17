@@ -184,6 +184,12 @@ async fn three_node_mesh_pex_and_packet_forwarding() {
             .iter()
             .all(|p| p.path.as_deref().is_some_and(|s| s.starts_with("direct")))
     );
+    // The local view can distinguish discovery between B and C from A's
+    // direct paths to them, without synthesizing edges from peer count.
+    wait_until("peer exchange between B and C", || {
+        a.mesh.status().topology.exchange_links == [[0, 1]]
+    })
+    .await;
     // A live invite now carries the connected peers as extra bootstraps.
     let live = InvitePayload::decode(&a.mesh.build_invite().unwrap()).unwrap();
     assert_eq!(live.bootstrap_peers.len(), 3);

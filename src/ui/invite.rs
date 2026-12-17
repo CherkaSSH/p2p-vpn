@@ -164,7 +164,7 @@ impl VpnApp {
                     if row_idx > 0 {
                         ui.add_space(gap.y);
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing = gap;
                         for (label, value) in row {
                             ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {

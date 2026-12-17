@@ -145,11 +145,16 @@ impl VpnApp {
                                     fill(f.created_network, &[&cfg.network.name, &cfg.interface.ip]);
                                 self.local_config = Some(cfg);
                                 self.local_config_err = None;
+                                self.meshes.refresh();
                                 self.invalidate_invite();
                                 self.invite = Some(inv);
                                 self.init_form.force = false;
                                 self.notify_ok(msg);
-                                self.tab = Tab::Invite;
+                                self.tab = if self.meshes.active.is_some() {
+                                    Tab::Dashboard
+                                } else {
+                                    Tab::Invite
+                                };
                             }
                             Err(e) => self.notify_err(e.to_string()),
                         }
@@ -276,6 +281,7 @@ impl VpnApp {
                                     fill(f.joined_network, &[&cfg.network.name, &cfg.interface.ip]);
                                 self.local_config = Some(cfg);
                                 self.local_config_err = None;
+                                self.meshes.refresh();
                                 self.invalidate_invite();
                                 self.join_form.token.clear();
                                 self.join_form.force = false;

@@ -212,7 +212,6 @@ impl VpnApp {
 
     pub(super) fn show_online_dashboard(&mut self, ui: &mut egui::Ui, s: &DaemonStatus) {
         let d = &tr().dashboard;
-        let c = &tr().common;
         let connected = s.peers.iter().filter(|p| p.state == "connected").count();
         let total_tx: u64 = s.peers.iter().map(|p| p.counters.tx_bytes).sum();
         let total_rx: u64 = s.peers.iter().map(|p| p.counters.rx_bytes).sum();
@@ -241,6 +240,9 @@ impl VpnApp {
         ui.add_space(16.0);
         self.show_pending_requests_card(ui);
         self.show_pending_merges_card(ui);
+
+        self.show_mesh(ui, s);
+        ui.add_space(14.0);
 
         // Responsive KPI strip: 3-up on wide windows, 2+1 on narrow tiles.
         let mut copy_req: Option<(String, &'static str)> = None;
@@ -303,9 +305,17 @@ impl VpnApp {
             paint_area_chart(ui, &self.tracker.history, 96.0);
         });
 
-        ui.add_space(14.0);
+        if let Some((text, label)) = copy_req {
+            self.copy_with_toast(ui.ctx(), text, label);
+        }
+    }
 
-        // Peers card
+    fn show_mesh(&mut self, ui: &mut egui::Ui, s: &DaemonStatus) {
+        let d = &tr().dashboard;
+        let c = &tr().common;
+        let avail_w = ui.available_width();
+        let mut copy_req = None;
+        let mut action = PeerInspectorAction::None;
         show_surface_card(ui, Margin::symmetric(0, 14), |ui| {
             ui.set_width(ui.available_width());
 
@@ -315,9 +325,10 @@ impl VpnApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        card_kicker(ui, d.mesh_peers);
-                        count_badge(ui, s.peers.len());
-
+                        if avail_w >= 420.0 {
+                            card_kicker(ui, d.mesh_peers);
+                            count_badge(ui, s.peers.len());
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             Frame::new()
                                 .fill(pal().bg_input)
@@ -372,14 +383,15 @@ impl VpnApp {
                             }
                             ui.add_space(6.0);
                             ui.label(body_text(d.topology_hint, 11.0).color(pal().text_muted));
+                            if !s.topology.exchange_links.is_empty() {
+                                ui.label(body_text(d.exchange_hint, 11.0).color(pal().text_secondary));
+                            }
                         });
                     if let Some(sel_id) = &self.selected_peer
                         && let Some(p) = s.peers.iter().find(|p| &p.endpoint_id == sel_id)
                     {
                         ui.add_space(10.0);
-                        if let Some(id) = paint_peer_inspector(ui, p, unix_ms()) {
-                            copy_req = Some((id, c.what_endpoint_id));
-                        }
+                        action = paint_peer_inspector(ui, p, unix_ms());
                     }
                 }
                 PeerViewMode::List => {
@@ -427,10 +439,8 @@ impl VpnApp {
                                 PeerRowAction::None => {}
                             }
 
-                            if is_selected
-                                && let Some(id) = paint_peer_inspector(ui, p, now_ms)
-                            {
-                                copy_req = Some((id, c.what_endpoint_id));
+                            if is_selected {
+                                action = paint_peer_inspector(ui, p, now_ms);
                             }
                         }
                     }
@@ -440,6 +450,11 @@ impl VpnApp {
 
         if let Some((text, label)) = copy_req {
             self.copy_with_toast(ui.ctx(), text, label);
+        }
+        match action {
+            PeerInspectorAction::CopyId(id) => self.copy_with_toast(ui.ctx(), id, c.what_endpoint_id),
+            PeerInspectorAction::RemovePeer(id) => self.remove_live_peer(id),
+            PeerInspectorAction::None => {}
         }
     }
 

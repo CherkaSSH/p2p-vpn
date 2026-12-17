@@ -2,14 +2,50 @@
 
 use super::*;
 
+pub(super) struct WorkerTarget {
+    pub(super) explicit: Option<PathBuf>,
+    pub(super) profile: Option<String>,
+}
+
+impl WorkerTarget {
+    pub(super) fn socket(&self) -> PathBuf {
+        if let Some(sock) = &self.explicit {
+            return sock.clone();
+        }
+        match &self.profile {
+            Some(name) => p2p_vpn::config::profile_client_socket_path(name)
+                .expect("validated profile name"),
+            None => client_control_socket_path(),
+        }
+    }
+
+    fn service_status(&self) -> ServiceStatus {
+        let mut st = service::probe_status();
+        if let Some(name) = &self.profile {
+            st.systemd_available &= cfg!(target_os = "linux");
+            st.installed = st.systemd_available;
+            st.enabled = false;
+            st.active = false;
+            #[cfg(target_os = "linux")]
+            if st.installed {
+                st.active = service::ProfileCommand::active(name);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = name;
+        }
+        st
+    }
+}
+
 pub(super) fn spawn_worker(
     rt: &tokio::runtime::Handle,
     ctx: egui::Context,
-    explicit_sock: Option<PathBuf>,
-    mut rx_cmd: tokio_mpsc::UnboundedReceiver<WorkerCmd>,
-    tx_ev: std_mpsc::Sender<WorkerEvent>,
+    target: WorkerTarget,
     cancel: CancellationToken,
-) {
+) -> (tokio_mpsc::UnboundedSender<WorkerCmd>, std_mpsc::Receiver<WorkerEvent>) {
+    let (tx_cmd, mut rx_cmd) = tokio_mpsc::unbounded_channel();
+    let (tx_ev, rx_ev) = std_mpsc::channel();
+    let target = Arc::new(target);
     rt.spawn(async move {
         let mut ticker = tokio::time::interval(POLL_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -18,7 +54,7 @@ pub(super) fn spawn_worker(
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = ticker.tick() => {
-                    let ev = poll_status(explicit_sock.as_deref()).await;
+                    let ev = poll_status(Some(&target.socket())).await;
                     if tx_ev.send(ev).is_err() {
                         break;
                     }
@@ -28,16 +64,12 @@ pub(super) fn spawn_worker(
                     let Some(cmd) = cmd else { break };
                     match cmd {
                         WorkerCmd::RefreshStatus => {
-                            let ev = poll_status(explicit_sock.as_deref()).await;
-                            if tx_ev.send(ev).is_err() {
-                                break;
-                            }
-                            ctx.request_repaint();
+                            ticker.reset_immediately();
                         }
                         WorkerCmd::FetchInvite { config_path, generation } => {
                             let ev = WorkerEvent::Invite {
                                 generation,
-                                result: fetch_invite(explicit_sock.as_deref(), &config_path).await,
+                                result: fetch_invite(Some(&target.socket()), &config_path).await,
                             };
                             if tx_ev.send(ev).is_err() {
                                 break;
@@ -47,8 +79,9 @@ pub(super) fn spawn_worker(
                         WorkerCmd::RefreshService => {
                             let tx = tx_ev.clone();
                             let ctx = ctx.clone();
+                            let target = target.clone();
                             tokio::spawn(async move {
-                                let st = tokio::task::spawn_blocking(service::probe_status)
+                                let st = tokio::task::spawn_blocking(move || target.service_status())
                                     .await
                                     .unwrap_or_default();
                                 let _ = tx.send(WorkerEvent::ServiceStatus(st));
@@ -63,9 +96,17 @@ pub(super) fn spawn_worker(
                         } => {
                             let tx = tx_ev.clone();
                             let ctx = ctx.clone();
-                            let explicit_sock = explicit_sock.clone();
+                            let target = target.clone();
                             tokio::spawn(async move {
+                                let control = target.clone();
                                 let res = tokio::task::spawn_blocking(move || {
+                                    #[cfg(target_os = "linux")]
+                                    if let Some(name) = &control.profile {
+                                        service::ProfileCommand::new(name, action, &config_path, &sock)
+                                            .map_err(|e| service::ElevationError::Failed(e.to_string()))?
+                                            .run(elevation)?;
+                                        return Ok(control.service_status());
+                                    }
                                     service::run_service_action_with(
                                         action,
                                         &config_path,
@@ -75,7 +116,7 @@ pub(super) fn spawn_worker(
                                     if matches!(action, ServiceAction::Install) {
                                         let _ = service::ensure_desktop_integration();
                                     }
-                                    Ok::<_, service::ElevationError>(service::probe_status())
+                                    Ok::<_, service::ElevationError>(control.service_status())
                                 })
                                 .await
                                 .map_err(|e| service::ElevationError::Failed(e.to_string()))
@@ -85,7 +126,7 @@ pub(super) fn spawn_worker(
                                     result: res,
                                 });
                                 // Immediately poll daemon status after a start/stop/install/restart.
-                                let ev = poll_status(explicit_sock.as_deref()).await;
+                                let ev = poll_status(Some(&target.socket())).await;
                                 let _ = tx.send(ev);
                                 ctx.request_repaint();
                             });
@@ -93,9 +134,8 @@ pub(super) fn spawn_worker(
                         WorkerCmd::SendSecurityIpc { req, toast } => {
                             let tx = tx_ev.clone();
                             let ctx = ctx.clone();
-                            let explicit_sock = explicit_sock.clone();
+                            let sock = target.socket();
                             tokio::spawn(async move {
-                                let sock = resolve_sock(explicit_sock.as_deref());
                                 let result = match request(&sock, &req).await {
                                     Ok(IpcResponse::Ok { status }) => Ok(status),
                                     Ok(IpcResponse::Error { message }) => Err(message),
@@ -109,9 +149,8 @@ pub(super) fn spawn_worker(
                         WorkerCmd::FetchHubToken => {
                             let tx = tx_ev.clone();
                             let ctx = ctx.clone();
-                            let explicit_sock = explicit_sock.clone();
+                            let sock = target.socket();
                             tokio::spawn(async move {
-                                let sock = resolve_sock(explicit_sock.as_deref());
                                 let res = match request(&sock, &IpcRequest::HubToken).await {
                                     Ok(IpcResponse::HubToken { token }) => Ok(token),
                                     Ok(IpcResponse::Error { message }) => Err(message),
@@ -127,6 +166,7 @@ pub(super) fn spawn_worker(
             }
         }
     });
+    (tx_cmd, rx_ev)
 }
 
 pub(crate) fn resolve_sock(explicit: Option<&Path>) -> PathBuf {

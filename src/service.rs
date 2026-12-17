@@ -1044,6 +1044,73 @@ pub fn service_action_command(
     }
 }
 
+/// Named desktop meshes are transient units. Starting one must never rewrite
+/// or stop the machine's installed p2p-vpn.service.
+#[cfg(target_os = "linux")]
+pub struct ProfileCommand {
+    program: PathBuf,
+    args: Vec<OsString>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProfileCommand {
+    fn unit(name: &str) -> String {
+        format!("p2p-vpn-mesh-{name}.service")
+    }
+
+    pub fn active(name: &str) -> bool {
+        Command::new("systemctl")
+            .args(["is-active", "--quiet", &Self::unit(name)])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    pub fn new(name: &str, action: ServiceAction, config: &Path, sock: &Path) -> Result<Self> {
+        let name = crate::config::sanitize_profile_name(name)?;
+        let unit = Self::unit(&name);
+        let (helper, args) = match action {
+            ServiceAction::Start => {
+                let mut args: Vec<OsString> = vec![
+                    "--collect".into(),
+                    "--service-type=exec".into(),
+                    format!("--unit={unit}").into(),
+                    "--property=AmbientCapabilities=CAP_NET_ADMIN".into(),
+                    "--property=CapabilityBoundingSet=CAP_NET_ADMIN".into(),
+                ];
+                let (uid, gid) = current_uid_gid().context("determining desktop user")?;
+                args.push(format!("--uid={uid}").into());
+                args.push(format!("--gid={gid}").into());
+                args.extend([
+                    "--".into(),
+                    launcher_executable()?.into_os_string(),
+                    "up".into(),
+                    "--config".into(),
+                    config.as_os_str().to_owned(),
+                    "--control-sock".into(),
+                    sock.as_os_str().to_owned(),
+                ]);
+                ("systemd-run", args)
+            }
+            ServiceAction::Stop => ("systemctl", vec!["stop".into(), unit.into()]),
+            _ => bail!("named meshes support only start and stop"),
+        };
+        let program = find_helper(helper).with_context(|| format!("{helper} not found"))?;
+        Ok(Self { program, args })
+    }
+
+    pub fn preview(&self) -> String {
+        format_elevated_command(&self.program, &self.args)
+    }
+
+    pub fn run(self, elevation: Elevation) -> std::result::Result<(), ElevationError> {
+        if is_root() {
+            return run_cmd(Command::new(&self.program).args(self.args), "mesh service")
+                .map_err(|e| ElevationError::Failed(format!("{e:#}")));
+        }
+        run_elevated_typed(&self.program, &self.args, elevation, true)
+    }
+}
+
 /// Formats the exact shell command shown and copied in the privilege prompt.
 pub fn format_sudo_command(
     action: ServiceAction,
@@ -1052,6 +1119,10 @@ pub fn format_sudo_command(
 ) -> String {
     let exe = launcher_executable().unwrap_or_else(|_| PathBuf::from("p2p-vpn"));
     let (prog, args) = service_action_command(action, &exe, config_path, control_sock, true);
+    format_elevated_command(&prog, &args)
+}
+
+fn format_elevated_command(prog: &Path, args: &[OsString]) -> String {
     #[cfg(target_os = "openbsd")]
     let prefix = if find_helper("sudo").is_none() && find_helper("doas").is_some() {
         "doas"

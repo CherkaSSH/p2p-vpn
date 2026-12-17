@@ -162,6 +162,10 @@ pub struct TopologyStatus {
     pub forward_between_spokes: bool,
     pub hubs: Vec<String>,
     pub remote_subnets: Vec<Ipv4Net>,
+    /// Indices into this status snapshot's peer list. At least one endpoint
+    /// advertised the other via PEX; this does not imply a live transport path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange_links: Vec<[usize; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -266,6 +270,7 @@ struct FederationControl {
 
 struct MeshCtx {
     endpoint: Endpoint,
+    local_interfaces: Mutex<LocalInterfaces>,
     registry: Arc<PeerRegistry>,
     memory: MemoryLookup,
     network_secret: [u8; 32],
@@ -403,21 +408,53 @@ fn sanitize_addrs(mut addrs: Vec<SocketAddr>, subnet: Ipv4Net) -> Vec<SocketAddr
     addrs
 }
 
-/// Keeps VPN-subnet addresses out of everything published via address lookup
-/// (pkarr/DNS, mDNS).
+/// Other profiles can start and stop independently, even in another process.
+/// Only enumerate interfaces when the local transport candidates change, not
+/// on each status poll or peer exchange.
+#[derive(Default)]
+struct LocalInterfaces {
+    candidates: Vec<SocketAddr>,
+    tunnels: Vec<Ipv4Addr>,
+}
+
+impl LocalInterfaces {
+    fn exclude_tunnels(&mut self, addrs: &mut Vec<SocketAddr>) {
+        if self.candidates != *addrs {
+            self.candidates.clone_from(addrs);
+            self.tunnels = tunnel_ips();
+        }
+        addrs.retain(|a| !on_tunnel(a, &self.tunnels));
+    }
+}
+
+fn tunnel_ips() -> Vec<Ipv4Addr> {
+    use netdev::interface::types::InterfaceType;
+    netdev::get_interfaces()
+        .into_iter()
+        .filter(|nic| {
+            nic.if_type == InterfaceType::Tunnel
+                || (nic.is_tun() && nic.if_type != InterfaceType::Ppp)
+        })
+        .flat_map(|nic| nic.ipv4.into_iter().map(|net| net.addr()))
+        .collect()
+}
+
+fn on_tunnel(addr: &SocketAddr, tunnels: &[Ipv4Addr]) -> bool {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) => tunnels.contains(&ip),
+        _ => false,
+    }
+}
+
+/// Lookup publication happens independently of status, invites and PEX.
 fn overlay_filter(subnet: Ipv4Net) -> AddrFilter {
     AddrFilter::new(move |addrs| {
-        if addrs
-            .iter()
-            .any(|a| matches!(a, TransportAddr::Ip(ip) if is_overlay_addr(ip, subnet)))
-        {
-            Cow::Owned(
-                addrs
-                    .iter()
-                    .filter(|a| !matches!(a, TransportAddr::Ip(ip) if is_overlay_addr(ip, subnet)))
-                    .cloned()
-                    .collect(),
-            )
+        let tunnels = tunnel_ips();
+        let hidden = |addr: &TransportAddr| {
+            matches!(addr, TransportAddr::Ip(ip) if is_overlay_addr(ip, subnet) || on_tunnel(ip, &tunnels))
+        };
+        if addrs.iter().any(hidden) {
+            Cow::Owned(addrs.iter().filter(|a| !hidden(a)).cloned().collect())
         } else {
             Cow::Borrowed(addrs)
         }
@@ -647,6 +684,7 @@ impl MeshNode {
         let cancel = CancellationToken::new();
         let ctx = Arc::new(MeshCtx {
             endpoint,
+            local_interfaces: Mutex::default(),
             registry: registry.clone(),
             memory,
             network_secret,
@@ -948,6 +986,7 @@ impl MeshCtx {
                     .filter(|s| !s.ip().is_unspecified()),
             );
         }
+        lock(&self.local_interfaces).exclude_tunnels(&mut ips);
         (
             sanitize_relays(relays),
             sanitize_addrs(ips, self.registry.subnet()),
@@ -1919,6 +1958,17 @@ impl MeshCtx {
                     match msg {
                         ControlMsg::PeerExchange { peers } => {
                             if peers.len() <= MAX_PEX_PEERS {
+                                if self.role == TopologyRole::Mesh
+                                    && let Some(active) = handle.active_conn().as_ref()
+                                    && active.stable_id == conn.stable_id()
+                                {
+                                    let local = self.local_id();
+                                    let mut advertised = lock(&active.advertised);
+                                    advertised.clear();
+                                    advertised.extend(peers.iter().map(|p| p.endpoint_id).filter(|id| {
+                                        id != local.as_bytes() && id != handle.endpoint_id.as_bytes()
+                                    }));
+                                }
                                 self.handle_pex(handle.endpoint_id, peers);
                             }
                         }
@@ -3165,11 +3215,35 @@ impl MeshHandle {
         }
     }
 
-    fn topology_status(&self) -> TopologyStatus {
+    fn topology_status(&self, entries: &[(EndpointId, PeerInfo, Arc<PeerHandle>)]) -> TopologyStatus {
         let ctx = &self.ctx;
         let mut hubs: Vec<String> = ctx.hub_ids.iter().map(ToString::to_string).collect();
         hubs.sort();
+        let mut exchange_links = Vec::new();
+        if ctx.role == TopologyRole::Mesh && entries.len() > 1 {
+            let indices: HashMap<_, _> = entries.iter().enumerate()
+                .map(|(i, (id, _, _))| (*id.as_bytes(), i))
+                .collect();
+            // Bound the IPC payload even if every peer advertises every other peer.
+            'reports: for (i, (_, _, handle)) in entries.iter().enumerate() {
+                let active = handle.active_conn();
+                let Some(conn) = active.as_ref().filter(|a| a.conn.close_reason().is_none()) else {
+                    continue;
+                };
+                for id in lock(&conn.advertised).iter() {
+                    if let Some(&j) = indices.get(id) {
+                        exchange_links.push([i.min(j), i.max(j)]);
+                        if exchange_links.len() == MAX_PEX_PEERS * 2 {
+                            break 'reports;
+                        }
+                    }
+                }
+            }
+            exchange_links.sort_unstable();
+            exchange_links.dedup();
+        }
         TopologyStatus {
+            exchange_links,
             role: ctx.role,
             lazy_connect: ctx.lazy_connect,
             idle_disconnect_secs: ctx.idle_disconnect_secs,
@@ -3195,10 +3269,9 @@ impl MeshHandle {
             })
             .collect();
         let (_, direct_addrs) = self.ctx.local_addrs();
-        let peers = self
-            .ctx
-            .registry
-            .entries()
+        let entries = self.ctx.registry.entries();
+        let topology = self.topology_status(&entries);
+        let peers = entries
             .into_iter()
             .map(|(id, info, handle)| {
                 let active = handle
@@ -3248,7 +3321,7 @@ impl MeshHandle {
             direct_addrs,
             peers,
             security: self.security_status(),
-            topology: self.topology_status(),
+            topology,
             federation: self.federation_status(),
         }
     }

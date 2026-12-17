@@ -411,6 +411,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
             forward_between_spokes: true,
             hubs: vec![],
             remote_subnets: vec!["10.200.0.0/16".parse().unwrap()],
+            exchange_links: vec![],
         },
         federation: p2p_vpn::federation::FederationStatus {
             pipes: vec![
@@ -453,6 +454,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         is_default_config: false,
         explicit_sock: Some(PathBuf::from("/tmp/nonexistent-audit/daemon.sock")),
         last_sock: PathBuf::from("/tmp/nonexistent-audit/daemon.sock"),
+        meshes: profiles::MeshPicker::default(),
         tx_cmd,
         rx_ev,
         cancel: CancellationToken::new(),
@@ -492,7 +494,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         activity: ActivityLog::default(),
         show_shortcuts: false,
         tray_rx: None,
-        desktop_init: None,
+        desktop: None,
         tray_handle: None,
         uri_sock_bound: Arc::new(AtomicBool::new(false)),
         last_tray_state: None,
@@ -521,7 +523,10 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         app.status = Some(status.clone());
         app.peer_view = PeerViewMode::List;
         app.selected_peer = None;
-        let cards = audit_frame(&ctx, &mut app, w, h, "overview_online_list");
+        audit_frame(&ctx, &mut app, w, h, "overview_online_list");
+        // Pending approvals and the peer list can push the metrics below the
+        // viewport. Audit the entire scroll content as well as the visible page.
+        let cards = audit_frame(&ctx, &mut app, w, 1800.0, "overview_full_list");
         // Verify side-by-side KPI cards share identical top and bottom Y edges.
         let kpi_row: Vec<Rect> = cards
             .iter()
@@ -568,6 +573,8 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
                 counters: CounterSnapshot::default(),
             });
         }
+        five_st.topology.role = p2p_vpn::config::TopologyRole::Mesh;
+        five_st.topology.exchange_links = vec![[0, 1], [1, 2], [2, 4], [3, 4]];
         app.status = Some(five_st);
         audit_frame(&ctx, &mut app, w, h, "overview_online_topology_5peers");
 
@@ -662,6 +669,10 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         app.tab = Tab::Dashboard;
         app.peer_view = PeerViewMode::List;
         audit_frame(&ctx, &mut app, w, h, "narrow_online_list");
+        app.peer_view = PeerViewMode::Topology;
+        app.selected_peer = Some(sk_b.public().to_string());
+        audit_frame(&ctx, &mut app, w, h, "narrow_topology_inspector");
+        app.selected_peer = None;
         app.tab = Tab::Peers;
         audit_frame(&ctx, &mut app, w, h, "narrow_static_peers");
         app.tab = Tab::Invite;
@@ -723,6 +734,7 @@ fn window_lifecycle_and_invite_generation_invariants() {
         is_default_config: false,
         explicit_sock: None,
         last_sock: PathBuf::from("/tmp/nonexistent-state-test/daemon.sock"),
+        meshes: profiles::MeshPicker::default(),
         tx_cmd,
         rx_ev,
         cancel,
@@ -752,7 +764,7 @@ fn window_lifecycle_and_invite_generation_invariants() {
         activity: ActivityLog::default(),
         show_shortcuts: false,
         tray_rx: None,
-        desktop_init: None,
+        desktop: None,
         tray_handle: None,
         uri_sock_bound: Arc::new(AtomicBool::new(false)),
         last_tray_state: None,
@@ -763,6 +775,26 @@ fn window_lifecycle_and_invite_generation_invariants() {
         service_busy: false,
         privilege_prompt: None,
     };
+
+    // Removing a live static peer prunes just that peer and blocks reconnects.
+    let dir = std::env::temp_dir().join(format!("mesh-removal-{}", rand::random::<u64>()));
+    app.config_path = dir.join("config.toml");
+    let (cfg, _) = apply_init(&app.config_path, &InitForm::default()).unwrap();
+    let peer = SecretKey::from_bytes(&[29; 32]).public().to_string();
+    let form = PeerForm { endpoint_id: peer.clone(), ..Default::default() };
+    app.local_config = Some(apply_upsert_peer(&app.config_path, &form).unwrap());
+    app.status = Some(sample_status(vec![(&peer, 1, 0)]));
+    app.selected_peer = Some(peer.clone());
+    app.remove_live_peer(peer.clone());
+    assert!(matches!(rx_cmd.try_recv(), Ok(WorkerCmd::SendSecurityIpc {
+        req: IpcRequest::DenyPeer { endpoint_id }, ..
+    }) if endpoint_id == peer));
+    assert!(app.selected_peer.is_none());
+    let saved = Config::load(&app.config_path).unwrap();
+    assert!(saved.peers.is_empty());
+    assert_eq!(saved.interface.ip, cfg.interface.ip);
+    std::fs::remove_dir_all(dir).unwrap();
+    app.status = None;
 
     // An unavailable tray must never strand a window. Even when hidden,
     // a Settings command must restore both the window and the requested page.
@@ -844,6 +876,33 @@ fn window_lifecycle_and_invite_generation_invariants() {
         app.invite.as_ref().map(|i| i.token.as_str()),
         Some("fresh-token")
     );
+
+    // A reply from the previous mesh must not change status or copy its secrets.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    app.desktop = Some(Desktop { rt: rt.handle().clone(), initialized: true });
+    app.meshes = profiles::MeshPicker::new(&app.config_path, false, Some(&app.last_sock));
+    let old_config = app.config_path.clone();
+    let old_socket = app.last_sock.clone();
+    app.status = Some(sample_status(vec![("old", 4, 2)]));
+    app.join_form.force = true;
+    app.join_form.token = "private".into();
+    app.pending_copy_invite = true;
+    app.switch_profile(&ctx, Some("../invalid".into()));
+    assert_eq!(app.config_path, old_config);
+    let name = format!("ui-test-{}", rand::random::<u32>());
+    app.switch_profile(&ctx, Some(name.clone()));
+    assert_eq!(app.tab, Tab::Setup);
+    assert_eq!(app.config_path, p2p_vpn::config::profile_config_path(&name).unwrap());
+    assert_eq!(app.last_sock, p2p_vpn::config::profile_client_socket_path(&name).unwrap());
+    assert_eq!(app.join_form.tun, p2p_vpn::config::profile_tun_name(&name));
+    assert_eq!(app.init_form.tun, app.join_form.tun);
+    assert_ne!(app.init_form.subnet, DEFAULT_SUBNET);
+    assert!(app.join_form.token.is_empty() && !app.join_form.force);
+    assert!(app.status.is_none() && app.invite.is_none() && !app.pending_copy_invite);
+    assert!(tx_ev.send(WorkerEvent::HubToken(Ok("old".into()))).is_err());
+    app.switch_profile(&ctx, None);
+    assert_eq!(app.config_path, old_config);
+    assert_eq!(app.last_sock, old_socket);
 
     // 3. Open privilege prompt blocks overlapping trigger_service_action calls.
     app.privilege_prompt = Some(PrivilegePrompt {
