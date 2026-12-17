@@ -12,12 +12,19 @@ let
   provision =
     name: profile: "run ${vpn.provision cfg.package name profile (vpn.configPath dir name)}";
   uiFile = vpn.toml.generate "p2p-vpn-ui.toml" cfg.uiSettings;
-  trayArgs = vpn.profileArgs cfg.trayProfile ++ [
-    "ui"
-    "--minimized"
-    "--control-sock"
-    (vpn.socketPath cfg.trayProfile)
-  ];
+  # For the default profile, omit --control-sock so the tray auto-discovers
+  # both desktop-installed services (/run/p2p-vpn/control.sock) and NixOS
+  # services (/run/p2p-vpn.sock) instead of pinning /run/p2p-vpn.sock.
+  trayArgs =
+    vpn.profileArgs cfg.trayProfile
+    ++ [
+      "ui"
+      "--minimized"
+    ]
+    ++ lib.optionals (cfg.trayProfile != "default") [
+      "--control-sock"
+      (vpn.socketPath cfg.trayProfile)
+    ];
   preference =
     type: description:
     mkOption {

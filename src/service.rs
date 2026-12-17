@@ -601,22 +601,60 @@ pub fn probe_status() -> ServiceStatus {
     s
 }
 
-// Desktop entries must start the packaged launcher, not the ELF behind its PATH wrapper.
-fn desktop_executable() -> Result<PathBuf> {
-    #[cfg(target_os = "linux")]
-    if let Some(path) = std::env::var_os("P2P_VPN_LAUNCHER").map(PathBuf::from)
+// Desktop entries and services must start the packaged launcher (e.g. Nix
+// `bin/p2p-vpn`), not the raw ELF behind its PATH wrapper (`libexec/p2p-vpn`).
+fn resolve_launcher_executable(env_launcher: Option<PathBuf>, current_exe: PathBuf) -> PathBuf {
+    if let Some(path) = env_launcher
         && path.is_absolute()
         && path.is_file()
     {
-        return Ok(path);
+        return path;
     }
-    std::env::current_exe().context("locating p2p-vpn executable")
+    // `sudo` and `pkexec` strip `P2P_VPN_LAUNCHER`; recover `<prefix>/bin/<name>`
+    // when running the wrapped ELF at `<prefix>/libexec/<name>`.
+    if let Some(name) = current_exe.file_name()
+        && let Some(parent) = current_exe.parent()
+        && parent.file_name().is_some_and(|d| d == "libexec")
+        && let Some(prefix) = parent.parent()
+    {
+        let sibling = prefix.join("bin").join(name);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    current_exe
+}
+
+fn launcher_executable() -> Result<PathBuf> {
+    let current = std::env::current_exe().context("locating p2p-vpn executable")?;
+    #[cfg(target_os = "linux")]
+    let env_launcher = std::env::var_os("P2P_VPN_LAUNCHER").map(PathBuf::from);
+    #[cfg(not(target_os = "linux"))]
+    let env_launcher = None;
+    Ok(resolve_launcher_executable(env_launcher, current))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn validate_systemd_socket_path(
+    config_path: &Path,
+    control_sock: &Path,
+    config_uid: u32,
+) -> Result<()> {
+    if config_uid != 0 && control_sock.parent() == Some(Path::new("/run")) {
+        bail!(
+            "service runs as uid {config_uid} to read {} and cannot bind {} directly in /run; use {} or omit --control-sock",
+            config_path.display(),
+            control_sock.display(),
+            crate::config::default_service_control_socket_path().display(),
+        );
+    }
+    Ok(())
 }
 
 /// Installs the user-level `.desktop` entry, SVG icon, and `x-scheme-handler/dpvn` association.
 /// Needs no root privileges; skips rewriting if already up-to-date.
 pub fn ensure_desktop_integration() -> Result<()> {
-    ensure_desktop_integration_for(&desktop_executable()?)
+    ensure_desktop_integration_for(&launcher_executable()?)
 }
 
 pub fn ensure_desktop_integration_for(exe: &Path) -> Result<()> {
@@ -756,7 +794,7 @@ pub fn set_tray_autostart(enabled: bool) -> Result<()> {
     {
         let path = autostart_entry_path().context("cannot determine XDG autostart directory")?;
         if enabled {
-            let exe = desktop_executable()?;
+            let exe = launcher_executable()?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("creating {}", dir.display()))?;
@@ -1012,7 +1050,7 @@ pub fn format_sudo_command(
     config_path: &Path,
     control_sock: &Path,
 ) -> String {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("p2p-vpn"));
+    let exe = launcher_executable().unwrap_or_else(|_| PathBuf::from("p2p-vpn"));
     let (prog, args) = service_action_command(action, &exe, config_path, control_sock, true);
     #[cfg(target_os = "openbsd")]
     let prefix = if find_helper("sudo").is_none() && find_helper("doas").is_some() {
@@ -1298,8 +1336,8 @@ pub fn run_service_action_with(
             };
             return res.map_err(|e| ElevationError::Failed(format!("{e:#}")));
         }
-        let exe = std::env::current_exe()
-            .map_err(|e| ElevationError::Failed(format!("locating p2p-vpn executable: {e}")))?;
+        let exe = launcher_executable()
+            .map_err(|e| ElevationError::Failed(format!("{e:#}")))?;
         let (prog, args) = service_action_command(action, &exe, config_path, control_sock, true);
         run_elevated_typed(&prog, &args, elevation, true)
     }
@@ -1466,7 +1504,7 @@ pub fn install_systemd_service(
     {
         let exe = match explicit_exe {
             Some(p) => p.to_path_buf(),
-            None => std::env::current_exe().context("locating p2p-vpn executable")?,
+            None => launcher_executable()?,
         };
         let (uid, gid) = resolve_socket_owner(explicit_uid, explicit_gid);
         if !is_root() {
@@ -1484,6 +1522,7 @@ pub fn install_systemd_service(
                 config_path.display()
             );
         }
+        validate_systemd_socket_path(config_path, control_sock, config_uid)?;
         let unit = render_systemd_unit(&exe, config_path, control_sock, config_uid, uid, gid);
         let runtime_only = match std::fs::write(SYSTEMD_UNIT_PATH, &unit) {
             Ok(()) => false,
@@ -1608,7 +1647,7 @@ pub fn uninstall_systemd_service() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         if !is_root() {
-            let exe = std::env::current_exe().context("locating p2p-vpn executable")?;
+            let exe = launcher_executable()?;
             let (prog, args) = service_action_command(
                 ServiceAction::Uninstall,
                 &exe,
@@ -1879,5 +1918,54 @@ mod tests {
         assert!(netbsd.contains("# PROVIDE: p2p_vpn\n"));
         assert!(netbsd.contains("/usr/bin/nohup /usr/local/bin/p2p-vpn up --config '/home/alice/my cfg/config.toml'"));
         assert!(!netbsd.contains("P2P_VPN_SOCK_UID"));
+    }
+
+    #[test]
+    fn launcher_executable_prefers_env_then_sibling_bin_wrapper() {
+        let dir = std::env::temp_dir().join(format!(
+            "p2p-vpn-launcher-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let libexec = dir.join("libexec");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&libexec).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let raw_elf = libexec.join("p2p-vpn");
+        let wrapper = bin.join("p2p-vpn");
+        let explicit = dir.join("custom-launcher");
+        std::fs::write(&raw_elf, b"").unwrap();
+        std::fs::write(&wrapper, b"").unwrap();
+        std::fs::write(&explicit, b"").unwrap();
+
+        // Explicit P2P_VPN_LAUNCHER wins when present and valid.
+        assert_eq!(
+            resolve_launcher_executable(Some(explicit.clone()), raw_elf.clone()),
+            explicit
+        );
+        // When sudo/pkexec strips env, libexec/p2p-vpn resolves sibling bin/p2p-vpn.
+        assert_eq!(resolve_launcher_executable(None, raw_elf.clone()), wrapper);
+        // Non-libexec binaries stay untouched.
+        assert_eq!(resolve_launcher_executable(None, explicit.clone()), explicit);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_direct_run_socket_for_non_root_systemd_service() {
+        let cfg = Path::new("/home/alice/.config/p2p-vpn/config.toml");
+        assert!(validate_systemd_socket_path(cfg, Path::new("/run/p2p-vpn.sock"), 1000).is_err());
+        assert!(
+            validate_systemd_socket_path(cfg, Path::new("/run/p2p-vpn/control.sock"), 1000).is_ok()
+        );
+        assert!(validate_systemd_socket_path(cfg, Path::new("/tmp/p2p-vpn.sock"), 1000).is_ok());
+        assert!(
+            validate_systemd_socket_path(
+                Path::new("/etc/p2p-vpn/config.toml"),
+                Path::new("/run/p2p-vpn.sock"),
+                0,
+            )
+            .is_ok()
+        );
     }
 }
