@@ -16,7 +16,7 @@ mkdir "$work/classes" "$work/gen"
 sed 's/<manifest /<manifest package="io.p2pvpn.preview" /' "$src/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 "$tools/aapt2" compile --dir "$src/res" -o "$work/res.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$work/AndroidManifest.xml" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 2 --version-name 0.1.3 \
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 3 --version-name 0.2.0 \
   --java "$work/gen" -o "$work/app.apk" "$work/res.zip"
 find "$src/java" "$work/gen" -name '*.java' > "$work/sources"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" \

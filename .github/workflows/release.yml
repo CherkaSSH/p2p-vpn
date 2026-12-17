@@ -220,6 +220,21 @@ jobs:
           If something breaks, please open an issue with your OS, CPU architecture and the steps that triggered it. Leave out invites and private configs.
 
           INTRO
+          elif [[ $GITHUB_REF_NAME == v0.2.0 ]]; then
+            cat > notes.md <<'INTRO'
+          ### Android can now join your mesh
+
+          Create a network on your phone or paste a desktop invite, tap **Connect**, and approve Android's VPN prompt. You can see live peers, share an invite, and keep the VPN running in the background. Only mesh traffic and Minecraft LAN discovery use the tunnel.
+
+          **Upgrading from the offline preview?** Import your invite again. The preview didn't save network keys.
+
+          [Build the Android app for ARM64 or x86-64](https://github.com/${{ github.repository }}/blob/v0.2.0/README.md#android). The downloads below don't include an APK.
+
+          ### Desktop
+
+          Overview now opens on the interactive mesh graph. You can run several meshes at once, switch profiles without disconnecting, and remove a peer to block reconnection on this device.
+
+          INTRO
           else
             : > notes.md
           fi

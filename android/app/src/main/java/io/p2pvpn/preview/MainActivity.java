@@ -156,15 +156,29 @@ public final class MainActivity extends Activity {
         window.setDecorFitsSystemWindows(false);
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
+        window.setNavigationBarContrastEnforced(false);
         int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
         window.getInsetsController().setSystemBarsAppearance(dark ? 0 : light, light);
+    }
+
+    private void applyInsets(View dock) {
+        if (Build.VERSION.SDK_INT < 30) {
+            getWindow().setNavigationBarColor(dock == null ? ui.canvas : ui.surface);
+            return;
+        }
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
                     | WindowInsets.Type.ime());
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            // Extend the dock surface under the system bar, not its touch targets.
+            view.setPadding(safe.left, safe.top, safe.right, dock == null ? safe.bottom : 0);
+            if (dock != null) {
+                int gap = dock.getPaddingTop();
+                dock.setPadding(dock.getPaddingLeft(), gap, dock.getPaddingRight(), gap + safe.bottom);
+            }
             return WindowInsets.CONSUMED;
         });
+        root.requestApplyInsets();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -238,7 +252,9 @@ public final class MainActivity extends Activity {
         content.setPadding(ui.dp(margin), ui.dp(16), ui.dp(margin), ui.dp(32));
         scroll.addView(content, MATCH_PARENT, WRAP_CONTENT);
         root.addView(scroll, new LinearLayout.LayoutParams(rail ? 0 : MATCH_PARENT, rail ? MATCH_PARENT : 0, 1));
-        if (!rail && page.icon != 0) root.addView(navigation(false), MATCH_PARENT, WRAP_CONTENT);
+        View dock = !rail && page.icon != 0 ? navigation(false) : null;
+        if (dock != null) root.addView(dock, MATCH_PARENT, WRAP_CONTENT);
+        applyInsets(dock);
         if (Build.VERSION.SDK_INT >= 28) content.setAccessibilityPaneTitle(getString(page.label));
         appBar(content);
         switch (page) {
