@@ -266,6 +266,15 @@ jobs:
           Overview now opens on the interactive mesh graph. You can run several meshes at once, switch profiles without disconnecting, and remove a peer to block reconnection on this device.
 
           INTRO
+          elif [[ $GITHUB_REF_NAME == v0.2.1 ]]; then
+            cat > notes.md <<'INTRO'
+          ### Signed Android APK
+
+          Download `p2p-vpn-android.apk` for ARM64 phones or x86-64 emulators. You no longer need to build the app yourself.
+
+          **Switching from the preview?** Android installs `tech.p2pvpn` separately from `io.p2pvpn.preview`. Import your invite in the new app and check that you can connect before removing the preview.
+
+          INTRO
           else
             : > notes.md
           fi
