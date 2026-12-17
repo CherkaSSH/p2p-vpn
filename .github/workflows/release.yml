@@ -83,6 +83,11 @@ jobs:
       - if: runner.os == 'Linux' && contains(matrix.target, '-linux-')
         run: bash .github/scripts/linux-build.sh
       - if: runner.os == 'Linux' && (contains(matrix.target, '-freebsd') || contains(matrix.target, '-netbsd'))
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/p2p-vpn-bsd-sysroot
+          key: bsd-sysroot-${{ matrix.target }}-${{ hashFiles('.github/scripts/bsd-build.sh') }}
+      - if: runner.os == 'Linux' && (contains(matrix.target, '-freebsd') || contains(matrix.target, '-netbsd'))
         run: bash .github/scripts/bsd-build.sh
       - if: runner.os != 'Linux'
         run: cargo build --locked --release --bin p2p-vpn --target ${{ matrix.target }}
