@@ -1,4 +1,4 @@
-package io.p2pvpn.preview;
+package tech.p2pvpn;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -29,7 +29,7 @@ public final class MeshVpnService extends VpnService {
     private static final String CHANNEL = "vpn";
     private static final int NOTIFICATION = 1;
     private static final String PROFILE = "profile";
-    private static final String DISCONNECT = "io.p2pvpn.preview.DISCONNECT";
+    private static final String DISCONNECT = "tech.p2pvpn.DISCONNECT";
 
     static final class Snapshot {
         final String id, phase, error;

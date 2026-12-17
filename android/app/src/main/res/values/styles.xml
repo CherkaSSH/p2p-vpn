@@ -5,7 +5,7 @@
     <color name="obsidian_canvas">#0B0D13</color>
     <color name="obsidian_primary">#609CFF</color>
 
-    <style name="Preview" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="Daylight" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/daylight_primary</item>
         <item name="android:windowBackground">@color/daylight_canvas</item>
         <item name="android:statusBarColor">@color/daylight_canvas</item>

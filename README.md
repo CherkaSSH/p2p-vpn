@@ -54,24 +54,30 @@ Grab the archive matching your OS and architecture from [GitHub Releases](https:
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Built against FreeBSD 14 |
 | NetBSD | `x86_64-netbsd` | Built against NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Native OpenBSD build |
+| Android | `arm64-v8a`, `x86_64` | Signed APK (`p2p-vpn-android.apk`, package `tech.p2pvpn`) |
 
 ### Android
 
-Build a development APK for ARM64 phones and x86-64 emulators on Linux or macOS.
+Download `p2p-vpn-android.apk` from the latest GitHub release, or build locally for ARM64
+phones and x86-64 emulators on Linux or macOS.
 Set `ANDROID_HOME` to an SDK with platform 35, build tools 36.0.0 and NDK 28.2.13676358.
 Use JDK 17 and a current Rust toolchain.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
-./android/build-preview.sh
-adb install -r android/app/build/preview/p2p-vpn-preview.apk
+./android/build-apk.sh
+adb install -r android/app/build/outputs/apk/p2p-vpn-debug.apk
 ```
+
+For release signing, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, and (optionally) `ANDROID_KEY_PASSWORD` before running
+`./android/build-apk.sh`.
 
 Choose **Join with invite**, paste a trusted desktop invite, save the profile and tap
 **Connect**. Approve Android's VPN prompt. The VPN routes the mesh subnet and Minecraft
 LAN discovery, not general internet traffic. Android allows one active VPN per user.
-Profiles imported in the offline preview need the original invite again because that
-version discarded the network key.
+Profiles from earlier `io.p2pvpn.preview` builds live in a separate app package and need
+the original invite imported into `tech.p2pvpn`.
 
 ### Nix and Home Manager
 

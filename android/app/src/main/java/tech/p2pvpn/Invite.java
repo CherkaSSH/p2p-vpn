@@ -1,4 +1,4 @@
-package io.p2pvpn.preview;
+package tech.p2pvpn;
 
 import org.json.JSONObject;
 

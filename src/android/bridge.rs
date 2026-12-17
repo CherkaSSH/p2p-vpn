@@ -64,7 +64,7 @@ fn summary(env: &JNIEnv<'_>, cfg: &Config) -> Result<jstring> {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_initialize(
+extern "system" fn Java_tech_p2pvpn_MeshEngine_initialize(
     env: JNIEnv,
     _: JClass,
     app: JObject,
@@ -88,7 +88,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_initialize(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readInvite(
+extern "system" fn Java_tech_p2pvpn_MeshEngine_readInvite(
     env: JNIEnv,
     _: JClass,
     token: JString,
@@ -103,7 +103,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readInvite(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_writeProfile(
+extern "system" fn Java_tech_p2pvpn_MeshEngine_writeProfile(
     env: JNIEnv,
     _: JClass,
     dir: JString,
@@ -123,7 +123,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_writeProfile(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readProfile(
+extern "system" fn Java_tech_p2pvpn_MeshEngine_readProfile(
     env: JNIEnv,
     _: JClass,
     dir: JString,
@@ -135,7 +135,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readProfile(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_startVpn(
+extern "system" fn Java_tech_p2pvpn_MeshEngine_startVpn(
     env: JNIEnv,
     _: JClass,
     dir: JString,
@@ -177,7 +177,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_startVpn(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readStatus(env: JNIEnv, _: JClass) -> jstring {
+extern "system" fn Java_tech_p2pvpn_MeshEngine_readStatus(env: JNIEnv, _: JClass) -> jstring {
     call(env, |env| {
         let current = session();
         let Some(active) = current.as_ref() else {
@@ -190,7 +190,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_readStatus(env: JNIEnv, _: 
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_invite(env: JNIEnv, _: JClass) -> jstring {
+extern "system" fn Java_tech_p2pvpn_MeshEngine_invite(env: JNIEnv, _: JClass) -> jstring {
     call(env, |env| {
         let current = session();
         let active = current
@@ -201,7 +201,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_invite(env: JNIEnv, _: JCla
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_networkChanged(env: JNIEnv, _: JClass) {
+extern "system" fn Java_tech_p2pvpn_MeshEngine_networkChanged(env: JNIEnv, _: JClass) {
     call(env, |_| {
         if let Some(active) = session().as_ref() {
             let endpoint = active.mesh.endpoint().clone();
@@ -214,7 +214,7 @@ extern "system" fn Java_io_p2pvpn_preview_MeshEngine_networkChanged(env: JNIEnv,
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_p2pvpn_preview_MeshEngine_stop(env: JNIEnv, _: JClass) {
+extern "system" fn Java_tech_p2pvpn_MeshEngine_stop(env: JNIEnv, _: JClass) {
     call(env, |_| {
         let active = session().take();
         if let Some(active) = active {

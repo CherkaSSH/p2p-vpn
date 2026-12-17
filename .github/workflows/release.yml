@@ -180,9 +180,40 @@ jobs:
           path: p2p-vpn-x86_64-openbsd.tar.gz
           if-no-files-found: error
 
+  android:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'Release v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64-x86_64
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build signed Android APK (ARM64 + x86-64)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_RELEASE_SIGNING: ${{ github.ref_type == 'tag' && '1' || '0' }}
+        run: bash .github/scripts/android-build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: p2p-vpn-android.apk
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [nix, openbsd]
+    needs: [nix, openbsd, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -191,13 +222,13 @@ jobs:
         with:
           path: release
           merge-multiple: true
-      - name: Publish binaries, Nix flake, images and checksums
+      - name: Publish binaries, Nix flake, images, Android APK and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd release
-          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+          sha256sum ./*.tar.gz ./*.zip ./*.apk > SHA256SUMS
           url="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/p2p-vpn-nix.tar.gz"
           title="p2p-vpn $GITHUB_REF_NAME"
           if [[ $GITHUB_REF_NAME == v0.1.0 ]]; then
@@ -261,6 +292,7 @@ jobs:
           - *BSD: FreeBSD (\`x86_64-freebsd\`, \`aarch64-freebsd\`), NetBSD (\`x86_64-netbsd\`), and OpenBSD (\`x86_64-openbsd\`).
           - macOS: choose \`aarch64-darwin\` for Apple Silicon or \`x86_64-darwin\` for Intel.
           - Windows: extract the entire ZIP and keep the included Wintun DLL next to the executable.
+          - Android: install \`p2p-vpn-android.apk\` (ARM64 and x86-64, package \`tech.p2pvpn\`).
           - Verify downloads against \`SHA256SUMS\`.
           
           ### Docker
@@ -271,4 +303,4 @@ jobs:
           Mount a TOML file via \`P2P_VPN_SETTINGS_FILE\` for overrides or \`P2P_VPN_CONFIG_FILE\` for a complete managed config. Invites are read on first enrollment only.
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --generate-notes \
-            --notes-file notes.md ./*.tar.gz ./*.zip SHA256SUMS
+            --notes-file notes.md ./*.tar.gz ./*.zip ./*.apk SHA256SUMS

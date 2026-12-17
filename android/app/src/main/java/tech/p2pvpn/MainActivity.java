@@ -1,4 +1,4 @@
-package io.p2pvpn.preview;
+package tech.p2pvpn;
 
 import android.Manifest;
 import android.animation.ValueAnimator;
@@ -44,8 +44,8 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.Objects;
 
-import io.p2pvpn.preview.MeshVpnService.Snapshot;
-import io.p2pvpn.preview.Profiles.Profile;
+import tech.p2pvpn.MeshVpnService.Snapshot;
+import tech.p2pvpn.Profiles.Profile;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -88,12 +88,12 @@ public final class MainActivity extends Activity {
     private Runnable unregisterBack;
 
     @Override protected void onCreate(Bundle state) {
-        prefs = getSharedPreferences("preview", MODE_PRIVATE);
+        prefs = getSharedPreferences("p2pvpn", MODE_PRIVATE);
         Configuration config = getResources().getConfiguration();
         boolean night = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         int theme = prefs.getInt("theme", 0);
         boolean dark = theme == 0 ? night : theme == 2;
-        setTheme(dark ? R.style.Obsidian : R.style.Preview);
+        setTheme(dark ? R.style.Obsidian : R.style.Daylight);
         super.onCreate(state);
         ui = new Ui(this, dark);
         profiles = new Profiles(this, prefs);
