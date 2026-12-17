@@ -149,21 +149,30 @@ impl VpnApp {
                 ui.set_width(ui.available_width());
                 card_kicker(ui, f.kicker_payload);
                 ui.add_space(10.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
-                    metric_pill(ui, f.metric_network, &inv.payload.network_name);
-                    metric_pill(ui, f.metric_subnet, &subnet_str);
-                    metric_pill(
-                        ui,
-                        f.metric_bootstrap,
-                        &inv.payload.bootstrap_peers.len().to_string(),
-                    );
-                    metric_pill(
-                        ui,
-                        f.metric_relays,
-                        &inv.payload.custom_relays.len().to_string(),
-                    );
-                });
+                let bootstrap_val = inv.payload.bootstrap_peers.len().to_string();
+                let relays_val = inv.payload.custom_relays.len().to_string();
+                let pills = [
+                    (f.metric_network, inv.payload.network_name.as_str()),
+                    (f.metric_subnet, subnet_str.as_str()),
+                    (f.metric_bootstrap, bootstrap_val.as_str()),
+                    (f.metric_relays, relays_val.as_str()),
+                ];
+                let gap = Vec2::new(10.0, 8.0);
+                let (cols, col_w) =
+                    metric_grid_layout(ui.available_width(), pills.len(), 145.0, gap.x);
+                for (row_idx, row) in pills.chunks(cols).enumerate() {
+                    if row_idx > 0 {
+                        ui.add_space(gap.y);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = gap;
+                        for (label, value) in row {
+                            ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
+                                metric_pill(ui, label, value);
+                            });
+                        }
+                    });
+                }
 
                 if !inv.payload.bootstrap_peers.is_empty() {
                     ui.add_space(14.0);

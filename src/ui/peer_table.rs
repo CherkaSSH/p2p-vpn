@@ -431,29 +431,37 @@ pub(super) fn paint_peer_inspector(ui: &mut egui::Ui, p: &PeerStatus, now_ms: u6
                 paint_traffic_split(ui, c.tx_bytes, c.rx_bytes);
             }
             ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                let drops = c.tx_dropped + c.rx_dropped + c.spoofed_drops;
-                if drops > 0 {
-                    drops_pill(ui, c, drops);
+            let drops = c.tx_dropped + c.rx_dropped + c.spoofed_drops;
+            let tx_val = fill(t.bytes_pkts, &[&format_bytes(c.tx_bytes), &c.tx_packets]);
+            let rx_val = fill(t.bytes_pkts, &[&format_bytes(c.rx_bytes), &c.rx_packets]);
+            let frag_val = fill(t.fragments_fmt, &[&c.frag_tx, &c.frag_rx, &c.frag_dropped]);
+            let seen_val = format_age(p.last_seen_ms, now_ms);
+            let count = 4 + usize::from(drops > 0);
+            let gap = Vec2::new(8.0, 6.0);
+            let (cols, col_w) = metric_grid_layout(ui.available_width(), count, 165.0, gap.x);
+            let mut idx = 0usize;
+            while idx < count {
+                if idx > 0 {
+                    ui.add_space(gap.y);
                 }
-                metric_pill(
-                    ui,
-                    t.metric_tx,
-                    &fill(t.bytes_pkts, &[&format_bytes(c.tx_bytes), &c.tx_packets]),
-                );
-                metric_pill(
-                    ui,
-                    t.metric_rx,
-                    &fill(t.bytes_pkts, &[&format_bytes(c.rx_bytes), &c.rx_packets]),
-                );
-                metric_pill(
-                    ui,
-                    t.metric_fragments,
-                    &fill(t.fragments_fmt, &[&c.frag_tx, &c.frag_rx, &c.frag_dropped]),
-                );
-                metric_pill(ui, t.metric_last_seen, &format_age(p.last_seen_ms, now_ms));
-            });
+                let row_end = (idx + cols).min(count);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = gap;
+                    for slot in idx..row_end {
+                        ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
+                            let adjusted = if drops > 0 { slot } else { slot + 1 };
+                            match adjusted {
+                                0 => drops_pill(ui, c, drops),
+                                1 => metric_pill(ui, t.metric_tx, &tx_val),
+                                2 => metric_pill(ui, t.metric_rx, &rx_val),
+                                3 => metric_pill(ui, t.metric_fragments, &frag_val),
+                                _ => metric_pill(ui, t.metric_last_seen, &seen_val),
+                            }
+                        });
+                    }
+                });
+                idx = row_end;
+            }
         });
 
     copied
@@ -533,6 +541,7 @@ fn drops_pill(ui: &mut egui::Ui, c: &p2p_vpn::routing::CounterSnapshot, drops: u
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {

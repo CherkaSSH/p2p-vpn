@@ -607,6 +607,23 @@ pub(super) fn count_badge(ui: &mut egui::Ui, count: usize) {
         });
 }
 
+/// Computes `(columns, column_width)` for a responsive row of metric cards so
+/// cards wrap to a new row instead of collapsing into narrow vertical slivers.
+pub(super) fn metric_grid_layout(
+    avail_width: f32,
+    item_count: usize,
+    min_col_width: f32,
+    gap_x: f32,
+) -> (usize, f32) {
+    let count = item_count.max(1);
+    let cols = ((avail_width + gap_x) / (min_col_width + gap_x))
+        .floor()
+        .max(1.0) as usize;
+    let cols = cols.min(count);
+    let col_w = ((avail_width - gap_x * (cols.saturating_sub(1) as f32)) / cols as f32).max(1.0);
+    (cols, col_w)
+}
+
 pub(super) fn metric_pill(ui: &mut egui::Ui, label: &str, value: &str) {
     Frame::new()
         .fill(pal().bg_input)
@@ -614,6 +631,7 @@ pub(super) fn metric_pill(ui: &mut egui::Ui, label: &str, value: &str) {
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(body_text(label, 10.5).color(pal().text_muted));
