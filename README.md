@@ -55,6 +55,24 @@ Grab the archive matching your OS and architecture from [GitHub Releases](https:
 | NetBSD | `x86_64-netbsd` | Built against NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Native OpenBSD build |
 
+### Android
+
+Build a development APK for ARM64 phones and x86-64 emulators on Linux or macOS.
+Set `ANDROID_HOME` to an SDK with platform 35, build tools 36.0.0 and NDK 28.2.13676358.
+Use JDK 17 and a current Rust toolchain.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+./android/build-preview.sh
+adb install -r android/app/build/preview/p2p-vpn-preview.apk
+```
+
+Choose **Join with invite**, paste a trusted desktop invite, save the profile and tap
+**Connect**. Approve Android's VPN prompt. The VPN routes the mesh subnet and Minecraft
+LAN discovery, not general internet traffic. Android allows one active VPN per user.
+Profiles imported in the offline preview need the original invite again because that
+version discarded the network key.
+
 ### Nix and Home Manager
 
 Install directly from this flake or from the prebuilt `p2p-vpn-nix.tar.gz` release asset:

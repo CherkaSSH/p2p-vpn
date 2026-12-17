@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Java-only preview with an installed Android SDK and JDK 17, without Gradle downloads.
+# Build a signed development APK with the Android SDK, NDK, JDK 17 and Rust.
+# rustup target add aarch64-linux-android x86_64-linux-android
 set -euo pipefail
 cd "$(dirname "$0")"
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME to the Android SDK}}
@@ -11,10 +12,11 @@ mkdir -p "$out"
 work=$(mktemp -d "$out/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/gen"
+./build-native.sh "$PWD/$work/lib"
 sed 's/<manifest /<manifest package="io.p2pvpn.preview" /' "$src/AndroidManifest.xml" > "$work/AndroidManifest.xml"
 "$tools/aapt2" compile --dir "$src/res" -o "$work/res.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$work/AndroidManifest.xml" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name preview \
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 2 --version-name 0.1.3 \
   --java "$work/gen" -o "$work/app.apk" "$work/res.zip"
 find "$src/java" "$work/gen" -name '*.java' > "$work/sources"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" \
@@ -22,7 +24,8 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform:$tools/core-
 jar cf "$work/classes.jar" -C "$work/classes" .
 java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$platform" --output "$work" "$work/classes.jar"
 zip -qj "$work/app.apk" "$work"/*.dex
-"$tools/zipalign" -f 4 "$work/app.apk" "$work/aligned.apk"
+(cd "$work" && zip -q0 app.apk lib/*/*.so)
+"$tools/zipalign" -P 16 -f 4 "$work/app.apk" "$work/aligned.apk"
 key="$out/debug.keystore"
 if [[ ! -f $key ]]; then
   keytool -genkeypair -keystore "$key" -alias androiddebugkey -keyalg RSA -keysize 2048 \

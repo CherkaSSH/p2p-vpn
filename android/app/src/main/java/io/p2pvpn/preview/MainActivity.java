@@ -1,14 +1,21 @@
 package io.p2pvpn.preview;
 
+import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
@@ -31,6 +38,13 @@ import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.Objects;
+
+import io.p2pvpn.preview.MeshVpnService.Snapshot;
 import io.p2pvpn.preview.Profiles.Profile;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -53,6 +67,17 @@ public final class MainActivity extends Activity {
     }
 
     private static final int PLAIN = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+    private static final int VPN_PERMISSION = 1, NOTIFICATION_PERMISSION = 2;
+    private String pendingId, attemptedId;
+    private Snapshot snapshot;
+    private Runnable live;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            refresh();
+            handler.postDelayed(this, 750);
+        }
+    };
     private Page page = Page.STATUS, origin = Page.STATUS;
     private SharedPreferences prefs;
     private Profiles profiles;
@@ -71,15 +96,22 @@ public final class MainActivity extends Activity {
         setTheme(dark ? R.style.Obsidian : R.style.Preview);
         super.onCreate(state);
         ui = new Ui(this, dark);
-        profiles = new Profiles(prefs);
+        profiles = new Profiles(this, prefs);
+        if (profiles.selected != null) attemptedId = profiles.selected.id;
+        boolean lostInvite = false;
         if (state != null) {
             page = Page.valueOf(state.getString("page"));
             origin = Page.valueOf(state.getString("origin"));
             detail = profiles.find(state.getString("detail"));
             if ((page == Page.DETAIL || page == Page.EDIT) && detail == null) page = Page.PROFILES;
+            pendingId = state.getString("pendingId");
+            attemptedId = state.getString("attemptedId", attemptedId);
             if (page == Page.REVIEW) {
-                invite = new Invite(state.getString("name"), state.getString("subnet"),
-                        state.getInt("peers"), state.getBoolean("hub"));
+                invite = (Invite) getLastNonConfigurationInstance();
+                if (invite == null) {
+                    page = Page.JOIN;
+                    lostInvite = true;
+                }
             }
         }
         root = ui.group(false);
@@ -88,6 +120,35 @@ public final class MainActivity extends Activity {
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) edgeToEdge(dark);
         render(false);
+        if (lostInvite) message(getString(R.string.invite_expired));
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return invite;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        poll.run();
+    }
+
+    @Override protected void onPause() {
+        handler.removeCallbacks(poll);
+        super.onPause();
+    }
+
+    private void refresh() {
+        Snapshot next = MeshVpnService.snapshot();
+        if (snapshot == next) return;
+        Snapshot previous = snapshot;
+        snapshot = next;
+        if (page != Page.STATUS && page != Page.PEERS && page != Page.DETAIL) return;
+        if (!previous.phase.equals(next.phase) || !Objects.equals(previous.id, next.id)
+                || !Objects.equals(previous.error, next.error)) {
+            render(false);
+        } else if (live != null) {
+            live.run();
+        }
     }
 
     private void edgeToEdge(boolean dark) {
@@ -110,12 +171,8 @@ public final class MainActivity extends Activity {
         state.putString("page", page.name());
         state.putString("origin", origin.name());
         if (detail != null) state.putString("detail", detail.id);
-        if (page == Page.REVIEW) {
-            state.putString("name", invite.name);
-            state.putString("subnet", invite.subnet);
-            state.putInt("peers", invite.bootstrapCount);
-            state.putBoolean("hub", invite.hub);
-        }
+        if (pendingId != null) state.putString("pendingId", pendingId);
+        state.putString("attemptedId", attemptedId);
         super.onSaveInstanceState(state);
     }
 
@@ -126,7 +183,8 @@ public final class MainActivity extends Activity {
 
     private void back() {
         switch (page) {
-            case CREATE: case JOIN: case DETAIL: go(origin); break;
+            case CREATE: case DETAIL: go(origin); break;
+            case JOIN: go(detail == null ? origin : Page.DETAIL); break;
             case REVIEW: go(Page.JOIN); break;
             case EDIT: go(Page.DETAIL); break;
             case HOST: go(Page.SETTINGS); break;
@@ -149,13 +207,19 @@ public final class MainActivity extends Activity {
     private void go(Page next) {
         if (page == next) return;
         if (page.icon != 0) origin = page;
-        if (next != Page.REVIEW) invite = null;
+        if (next.icon != 0) detail = null;
+        if (invite != null && next != Page.REVIEW) {
+            invite.token = null;
+            invite = null;
+        }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
         page = next;
         render(true);
     }
 
     private void render(boolean transition) {
+        snapshot = MeshVpnService.snapshot();
+        live = null;
         if (Build.VERSION.SDK_INT >= 33) updateBackGesture();
         if (page == Page.JOIN) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -224,10 +288,7 @@ public final class MainActivity extends Activity {
             ImageView logo = ui.image(R.drawable.links);
             logo.setBackground(ui.shape(getColor(R.color.logo_bg), 10));
             bar.addView(logo, ui.dp(40), ui.dp(40));
-            ui.add(bar, ui.text(getString(R.string.product), 22, ui.ink, true), 12);
-            TextView preview = ui.text(getString(R.string.preview), 14, ui.secondary, true);
-            preview.setGravity(Gravity.END);
-            ui.add(bar, preview, 4);
+            ui.add(bar, ui.text(getString(R.string.app_name), 22, ui.ink, true), 12);
         } else {
             if (page.icon == 0) {
                 ImageButton up = new ImageButton(this);
@@ -242,32 +303,170 @@ public final class MainActivity extends Activity {
         ui.add(content, bar, 0);
     }
 
+    private void message(String text) {
+        new AlertDialog.Builder(this).setMessage(text).setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    private void connect(Profile profile) {
+        if (pendingId != null || MeshVpnService.snapshot().id != null) return;
+        pendingId = profile.id;
+        try {
+            Intent consent = VpnService.prepare(this);
+            if (consent != null) startActivityForResult(consent, VPN_PERMISSION);
+            else approved();
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pendingId = null;
+            message(getString(R.string.consent_unavailable));
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != VPN_PERMISSION) return;
+        if (result == RESULT_OK) approved();
+        else {
+            pendingId = null;
+            message(getString(R.string.consent_required));
+        }
+    }
+
+    private void approved() {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotifications", false)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+        } else {
+            startApproved();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        // Notifications are optional. VPN consent came from VpnService.prepare.
+        if (request == NOTIFICATION_PERMISSION) startApproved();
+    }
+
+    private void startApproved() {
+        Profile profile = profiles.find(pendingId);
+        pendingId = null;
+        if (profile == null || profile != profiles.selected || MeshVpnService.snapshot().id != null) return;
+        attemptedId = profile.id;
+        MeshVpnService.connect(this, profile.id);
+        refresh();
+    }
+
+    private void disconnect() {
+        MeshVpnService.disconnect(this);
+        refresh();
+    }
+
+    private void share(Profile profile) {
+        new AlertDialog.Builder(this).setTitle(getString(R.string.share_title, profile.name))
+                .setMessage(R.string.share_warning).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.share, (dialog, which) -> {
+                    Snapshot current = MeshVpnService.snapshot();
+                    if (!profile.id.equals(current.id) || !"running".equals(current.phase)) {
+                        message(getString(R.string.share_stopped));
+                        return;
+                    }
+                    try {
+                        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, MeshEngine.invite());
+                        startActivity(Intent.createChooser(send, getString(R.string.share)));
+                    } catch (IllegalArgumentException e) {
+                        message(e.getMessage());
+                    } catch (ActivityNotFoundException | SecurityException e) {
+                        message(getString(R.string.share_unavailable));
+                    }
+                }).show();
+    }
+
+    private String connectionError() {
+        return profiles.selected != null && profiles.selected.id.equals(attemptedId) ? snapshot.error : null;
+    }
+
+    private int phaseLabel() {
+        switch (snapshot.phase) {
+            case "running": return R.string.running;
+            case "starting": return R.string.starting;
+            case "stopping": return R.string.stopping;
+            case "failed": return connectionError() == null ? R.string.disconnected : R.string.failed;
+            default: return R.string.disconnected;
+        }
+    }
+
     private void status(LinearLayout content, boolean split) {
+        Profile profile = snapshot.id == null ? profiles.selected : profiles.find(snapshot.id);
+        boolean running = "running".equals(snapshot.phase);
         LinearLayout layout = ui.group(split);
         ui.add(content, layout, 24);
         LinearLayout state = ui.panel();
         state.setGravity(Gravity.CENTER_HORIZONTAL);
-        ImageView art = ui.image(R.drawable.offline);
-        art.setAdjustViewBounds(true);
-        state.addView(art, WRAP_CONTENT, WRAP_CONTENT);
-        TextView heading = ui.title(state, R.string.disconnected, 16);
+        if (snapshot.id == null) {
+            ImageView art = ui.image(R.drawable.offline);
+            art.setAdjustViewBounds(true);
+            state.addView(art, WRAP_CONTENT, WRAP_CONTENT);
+        }
+        TextView heading = ui.title(state, phaseLabel(), snapshot.id == null ? 16 : 0);
         heading.setTextSize(26);
         heading.setGravity(Gravity.CENTER);
-        TextView body = ui.text(getString(R.string.offline_body), 16, ui.secondary, false);
-        body.setGravity(Gravity.CENTER);
-        ui.add(state, body, 6);
+        heading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if (running) {
+            TextView address = ui.text("", 18, ui.accent, true);
+            address.setGravity(Gravity.CENTER);
+            ui.add(state, address, 12);
+            TextView count = ui.text("", 16, ui.secondary, false);
+            count.setGravity(Gravity.CENTER);
+            ui.add(state, count, 4);
+            live = () -> {
+                JSONObject status = snapshot.status;
+                JSONArray peers = status.optJSONArray("peers");
+                int connected = 0;
+                for (int i = 0; i < peers.length(); i++) {
+                    if ("connected".equals(peers.optJSONObject(i).optString("state"))) connected++;
+                }
+                ui.update(address, getString(R.string.live_address, status.optString("local_ip")));
+                ui.update(count, getString(R.string.connected_count, connected));
+            };
+            live.run();
+        } else {
+            String failure = connectionError();
+            String description = failure != null ? failure : profile == null
+                    ? getString(R.string.offline_body) : getString(R.string.route, profile.subnet);
+            TextView body = ui.text(description, 16, failure != null ? ui.error : ui.secondary, false);
+            body.setGravity(Gravity.CENTER);
+            ui.add(state, body, 6);
+        }
+        if (running || "starting".equals(snapshot.phase)) {
+            ui.action(state, R.string.disconnect, 0, true, this::disconnect);
+        } else if (snapshot.id == null && profile != null) {
+            if (profiles.configured(profile)) {
+                ui.action(state, R.string.connect, 0, true, () -> connect(profile));
+            } else {
+                restore(state, profile);
+            }
+        }
         ui.add(layout, state, 0);
         LinearLayout network = ui.group(false);
         ui.add(layout, network, 28);
-        if (profiles.selected == null) {
+        if (profile == null) {
             ui.title(network, R.string.setup, 0);
             ui.body(network, R.string.setup_body);
             setupActions(network);
         } else {
             ui.title(network, R.string.selected_profile, 0);
-            profileRow(network, profiles.selected, false);
-            ui.action(network, R.string.manage, 0, true, () -> go(Page.PROFILES));
+            profileRow(network, profile, false);
+            if (running) ui.action(network, R.string.share, 0, true, () -> share(profile));
+            ui.action(network, R.string.manage, 0, false, () -> go(Page.PROFILES));
         }
+    }
+
+    private void restore(LinearLayout parent, Profile profile) {
+        ui.body(parent, profile.imported() ? R.string.reimport_body : R.string.restore_body);
+        ui.action(parent, profile.imported() ? R.string.reimport : R.string.restore, 0, true, () -> {
+            detail = profile;
+            go(profile.imported() ? Page.JOIN : Page.EDIT);
+        });
     }
 
     private void setupActions(LinearLayout content) {
@@ -294,18 +493,17 @@ public final class MainActivity extends Activity {
     }
 
     private void peers(LinearLayout content) {
-        ui.title(content, R.string.empty_peers, 24);
-        ui.body(content, R.string.peers_body);
-        Profile p = profiles.selected;
-        if (p != null) {
-            ui.title(content, R.string.selected_profile, 28);
-            profileRow(content, p, false);
-            if (p.bootstrapCount > 0) {
-                ui.add(content, ui.text(getString(R.string.peer_count, p.bootstrapCount), 16, ui.ink, true), 20);
-                ui.body(content, R.string.peer_body);
-            }
+        if ("running".equals(snapshot.phase)) {
+            Ui.PeerList list = ui.new PeerList(content);
+            live = () -> list.update(snapshot.status.optJSONArray("peers"));
+            live.run();
+            Profile profile = profiles.find(snapshot.id);
+            if (profile != null) ui.action(content, R.string.share, 0, true, () -> share(profile));
+        } else {
+            ui.title(content, phaseLabel(), 24);
+            ui.body(content, R.string.peers_body);
+            ui.action(content, R.string.status, R.drawable.ic_status, true, () -> go(Page.STATUS));
         }
-        ui.action(content, R.string.manage, 0, true, () -> go(Page.PROFILES));
     }
 
     private void details(LinearLayout content) {
@@ -318,20 +516,44 @@ public final class MainActivity extends Activity {
         ui.fact(info, R.string.mtu, String.valueOf(detail.mtu));
         ui.fact(info, R.string.source, getString(!detail.imported() ? R.string.local
                 : detail.hub ? R.string.hub : R.string.imported));
-        if (detail != profiles.selected) {
-            ui.action(content, R.string.select, 0, true, () -> {
-                profiles.select(detail);
-                go(Page.STATUS);
-            });
+        if (detail.id.equals(snapshot.id)) {
+            ui.body(content, R.string.disconnect_first);
+            if (!"stopping".equals(snapshot.phase)) {
+                ui.action(content, R.string.disconnect, 0, true, this::disconnect);
+            }
+            return;
         }
-        ui.action(content, R.string.edit, 0, detail == profiles.selected, () -> go(Page.EDIT));
+        if (!profiles.configured(detail)) {
+            restore(content, detail);
+        } else {
+            if (detail != profiles.selected) {
+                if (snapshot.id == null) {
+                    ui.action(content, R.string.select, 0, true, () -> {
+                        try {
+                            profiles.select(detail);
+                            go(Page.STATUS);
+                        } catch (IllegalArgumentException e) {
+                            message(e.getMessage());
+                        }
+                    });
+                } else {
+                    ui.body(content, R.string.disconnect_to_switch);
+                }
+            }
+            ui.action(content, R.string.edit, 0, detail == profiles.selected, () -> go(Page.EDIT));
+        }
         ui.add(content, ui.button(R.string.delete, ui.error, Color.TRANSPARENT, () ->
                 new AlertDialog.Builder(this).setTitle(getString(R.string.confirm_delete, detail.name))
                         .setMessage(R.string.delete_body).setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.delete, (dialog, which) -> {
-                            profiles.delete(detail);
-                            detail = null;
-                            go(Page.PROFILES);
+                            try {
+                                profiles.delete(detail);
+                                go(Page.PROFILES);
+                            } catch (IOException e) {
+                                message(getString(R.string.delete_error));
+                            } catch (IllegalArgumentException e) {
+                                message(e.getMessage());
+                            }
                         }).show()), 10);
     }
 
@@ -392,7 +614,7 @@ public final class MainActivity extends Activity {
         ui.action(content, R.string.review, 0, true, () -> {
             try {
                 if (token.length() > Invite.MAX_LENGTH) throw new IllegalArgumentException();
-                invite = Invite.read(value(token));
+                invite = new Invite(value(token));
             } catch (IllegalArgumentException e) {
                 error(token, R.string.invalid_invite);
                 return;
@@ -403,12 +625,10 @@ public final class MainActivity extends Activity {
     }
 
     private void form(LinearLayout content) {
-        Profile editing = page == Page.EDIT ? detail : null;
+        Profile editing = page == Page.CREATE ? null : detail;
         boolean imported = invite != null || (editing != null && editing.imported());
-        String initialName = editing != null ? editing.name : invite != null ? invite.name : "";
-        String cidr = editing != null ? editing.subnet : invite != null ? invite.subnet : Network.DEFAULT_SUBNET;
-        int peers = editing != null ? editing.bootstrapCount : invite != null ? invite.bootstrapCount : -1;
-        boolean hub = editing != null ? editing.hub : invite != null && invite.hub;
+        String initialName = invite != null ? invite.name : editing != null ? editing.name : "";
+        String cidr = invite != null ? invite.subnet : editing != null ? editing.subnet : Network.DEFAULT_SUBNET;
         if (page == Page.CREATE) ui.body(content, R.string.create_body);
         if (page == Page.REVIEW) ui.body(content, R.string.review_body);
         EditText name = ui.field(content, R.id.name, R.string.name, initialName, R.string.name_hint, PLAIN);
@@ -416,6 +636,7 @@ public final class MainActivity extends Activity {
         if (imported) {
             subnet = null;
             ui.fact(content, R.string.subnet, cidr);
+            int peers = invite != null ? invite.bootstrapCount : editing.bootstrapCount;
             ui.add(content, ui.text(getString(R.string.peer_count, peers), 14, ui.secondary, false), 6);
         } else {
             subnet = ui.field(content, R.id.subnet, R.string.subnet, cidr, 0, PLAIN);
@@ -440,7 +661,8 @@ public final class MainActivity extends Activity {
             try {
                 network = Network.parse(imported ? cidr : value(subnet));
             } catch (IllegalArgumentException e) {
-                error(subnet, R.string.invalid_subnet);
+                if (subnet == null) message(getString(R.string.invalid_subnet));
+                else error(subnet, R.string.invalid_subnet);
                 return;
             }
             String hostname = value(host);
@@ -463,8 +685,12 @@ public final class MainActivity extends Activity {
                 error(mtu, R.string.invalid_mtu);
                 return;
             }
-            detail = profiles.save(editing, title, network.toString(), hostname, address, size, peers, hub);
-            go(editing == null ? Page.STATUS : Page.DETAIL);
+            try {
+                detail = profiles.save(editing, title, network.toString(), hostname, address, size, invite);
+                go(page != Page.EDIT && detail == profiles.selected ? Page.STATUS : Page.DETAIL);
+            } catch (IllegalArgumentException e) {
+                message(e.getMessage());
+            }
         });
     }
 

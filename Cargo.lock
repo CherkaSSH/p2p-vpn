@@ -4076,6 +4076,7 @@ dependencies = [
  "ipnet",
  "iroh",
  "iroh-mdns-address-lookup",
+ "jni 0.21.1",
  "ksni",
  "netdev",
  "postcard",

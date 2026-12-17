@@ -34,13 +34,18 @@ ipnet = { version = "2", features = ["serde"] }
 rustc-hash = "2"
 smallvec = { version = "1", features = ["union", "const_generics"] }
 rand = "0.9"
-clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 anyhow = "1"
 futures-util = "0.3"
 gethostname = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "accesskit"] }
 ratatui = "0.29"
 crossterm = "0.28"
@@ -59,6 +64,12 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.android]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 2

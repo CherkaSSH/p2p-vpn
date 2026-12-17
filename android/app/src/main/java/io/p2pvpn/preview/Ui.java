@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -16,6 +17,13 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -99,6 +107,10 @@ final class Ui {
         return v;
     }
 
+    void update(TextView view, String value) {
+        if (!TextUtils.equals(view.getText(), value)) view.setText(value);
+    }
+
     TextView title(LinearLayout parent, int label, int gap) {
         TextView v = text(activity.getString(label), 20, ink, true);
         if (Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
@@ -173,6 +185,83 @@ final class Ui {
         arrow.setColorFilter(secondary);
         row.addView(arrow, dp(24), dp(24));
         add(parent, row, 10);
+    }
+
+    /** Keep rows in place across polls, even if the registry returns peers in a different order. */
+    final class PeerList {
+        private final LinearLayout list = group(false);
+        private final LinearLayout empty = group(false);
+        private final Map<String, PeerRow> rows = new HashMap<>();
+
+        PeerList(LinearLayout parent) {
+            title(empty, R.string.empty_peers, 24);
+            body(empty, R.string.discovering);
+            add(parent, empty, 0);
+            add(parent, list, 0);
+        }
+
+        void update(JSONArray peers) {
+            empty.setVisibility(peers.length() == 0 ? View.VISIBLE : View.GONE);
+            for (int i = 0; i < peers.length(); i++) {
+                JSONObject peer = peers.optJSONObject(i);
+                String id = peer.optString("endpoint_id");
+                PeerRow row = rows.get(id);
+                if (row == null) {
+                    row = new PeerRow(id);
+                    add(list, row.layout, 12);
+                    rows.put(id, row);
+                }
+                row.bind(peer);
+                row.seen = true;
+            }
+            Iterator<PeerRow> it = rows.values().iterator();
+            while (it.hasNext()) {
+                PeerRow row = it.next();
+                if (!row.seen) {
+                    list.removeView(row.layout);
+                    it.remove();
+                }
+                row.seen = false;
+            }
+        }
+    }
+
+    private final class PeerRow {
+        final LinearLayout layout = panel();
+        final TextView name = text("", 18, ink, true);
+        final TextView status = text("", 16, secondary, true);
+        final TextView path = text("", 14, secondary, false);
+        boolean seen;
+        private String ip;
+        private boolean online;
+        private long latency;
+
+        PeerRow(String id) {
+            add(layout, name, 0);
+            add(layout, status, 4);
+            add(layout, path, 6);
+            add(layout, text(activity.getString(R.string.peer_id, id), 14, secondary, false), 6);
+        }
+
+        void bind(JSONObject peer) {
+            String host = peer.optString("hostname");
+            update(name, host.isEmpty() ? activity.getString(R.string.unknown_peer) : host);
+            String route = peer.isNull("path") ? "" : peer.optString("path");
+            update(path, route);
+            path.setVisibility(route.isEmpty() ? View.GONE : View.VISIBLE);
+            String address = peer.isNull("ip") ? "" : peer.optString("ip");
+            boolean connected = "connected".equals(peer.optString("state"));
+            long rtt = peer.isNull("rtt_ms") ? -1 : Math.round(peer.optDouble("rtt_ms"));
+            if (address.equals(ip) && connected == online && rtt == latency) return;
+            ip = address;
+            online = connected;
+            latency = rtt;
+            String line = activity.getString(online ? R.string.peer_online : R.string.peer_offline);
+            if (!ip.isEmpty()) line += "  ·  " + ip;
+            if (latency >= 0) line += "  ·  " + activity.getString(R.string.peer_rtt, latency);
+            status.setTextColor(online ? accent : secondary);
+            status.setText(line);
+        }
     }
 
     EditText field(LinearLayout parent, int id, int label, String value, int hint, int type) {

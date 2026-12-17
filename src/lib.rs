@@ -13,6 +13,8 @@
 //! - [`federation`]: Hub-to-Hub federation tokens, pipes and drain conntrack.
 //! - [`ipc`]: local control socket used by the CLI.
 //! - [`service`]: Linux systemd daemon integration, tray autostart and `dpvn:` URI handler.
+#[cfg(any(target_os = "android", test))]
+mod android;
 pub mod config;
 pub mod config_keys;
 pub mod datapath;
@@ -20,11 +22,13 @@ pub mod error;
 pub mod federation;
 pub mod firewall;
 pub mod invite;
+#[cfg(not(target_os = "android"))]
 pub mod ipc;
 pub mod mesh;
 pub mod packet;
 pub mod protocol;
 pub mod routing;
+#[cfg(not(target_os = "android"))]
 pub mod service;
 pub mod tun;
 pub use error::VpnError;

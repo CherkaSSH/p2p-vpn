@@ -3,18 +3,19 @@
 //! [`TunReader`]/[`TunWriter`] are generic (monomorphized) so the data plane has
 //! no dynamic dispatch, and tests can inject [`ChannelTun`] without root.
 
-use std::{future::Future, io, net::Ipv4Addr, sync::Arc};
+use std::{future::Future, io, sync::Arc};
+#[cfg(not(target_os = "android"))]
+use std::net::Ipv4Addr;
 
 use bytes::{Bytes, BytesMut};
 use ipnet::Ipv4Net;
 use tokio::sync::mpsc;
+#[cfg(not(target_os = "android"))]
 use tracing::info;
 
-use crate::{
-    VpnError,
-    config::InterfaceConfig,
-    datapath::{BATCH_SIZE, SLAB_CAPACITY},
-};
+#[cfg(not(target_os = "android"))]
+use crate::{VpnError, config::InterfaceConfig};
+use crate::datapath::{BATCH_SIZE, SLAB_CAPACITY};
 
 /// One frame exchanged with the TUN device.
 #[derive(Clone, Debug)]
@@ -114,6 +115,7 @@ struct OffloadTx {
 /// Whether a configured TUN name can be requested directly on the target OS.
 /// macOS requires `utun[N]` and FreeBSD/OpenBSD/NetBSD require `tun<N>`;
 /// other names (such as the default `p2pvpn0`) let the kernel assign a free unit.
+#[cfg(not(target_os = "android"))]
 fn should_pass_tun_name(name: &str) -> bool {
     if cfg!(target_os = "macos") {
         name.starts_with("utun")
@@ -128,12 +130,14 @@ fn should_pass_tun_name(name: &str) -> bool {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn is_bsd_tun_name(name: &str) -> bool {
     name.strip_prefix("tun")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl RealTun {
+    #[cfg(not(target_os = "android"))]
     fn builder(cfg: &InterfaceConfig, subnet: Ipv4Net) -> tun_rs::DeviceBuilder {
         let mut b = tun_rs::DeviceBuilder::new();
         if should_pass_tun_name(&cfg.name) {
@@ -153,6 +157,7 @@ impl RealTun {
     }
 
     /// Creates and configures the device (requires root/CAP_NET_ADMIN).
+    #[cfg(not(target_os = "android"))]
     pub fn create(
         cfg: &InterfaceConfig,
         subnet: Ipv4Net,
@@ -198,14 +203,35 @@ impl RealTun {
             configure_lan_discovery(&dev, &name, subnet);
         }
         info!(%name, mtu = cfg.mtu, offload, lan_discovery = cfg.lan_discovery, "TUN device up");
+        Ok(Self::split(dev, name, cfg.mtu, offload))
+    }
+
+    /// The OS owns interface configuration. Adopt the duplicate, not Java's descriptor.
+    #[cfg(target_os = "android")]
+    pub(crate) fn from_vpn_service(
+        fd: std::os::fd::OwnedFd,
+        mtu: u16,
+    ) -> io::Result<(RealTunReader, RealTunWriter, TunInfo)> {
+        use std::os::fd::IntoRawFd;
+        // SAFETY: this is an owned duplicate of VpnService.establish()'s raw IP TUN.
+        let dev = unsafe { tun_rs::AsyncDevice::from_fd(fd.into_raw_fd()) }?;
+        Ok(Self::split(Arc::new(dev), "Android VPN".into(), mtu, false))
+    }
+
+    fn split(
+        dev: Arc<tun_rs::AsyncDevice>,
+        name: String,
+        mtu: u16,
+        offload: bool,
+    ) -> (RealTunReader, RealTunWriter, TunInfo) {
         #[cfg(target_os = "linux")]
         let buf_len = if offload {
             tun_rs::VIRTIO_NET_HDR_LEN + 65535
         } else {
-            cfg.mtu as usize + 64
+            mtu as usize + 64
         };
         #[cfg(not(target_os = "linux"))]
-        let buf_len = cfg.mtu as usize + 64;
+        let buf_len = mtu as usize + 64;
         let reader = RealTunReader {
             dev: dev.clone(),
             buf: vec![0; buf_len],
@@ -220,12 +246,7 @@ impl RealTun {
                 scratch: Vec::new(),
             }),
         };
-        let info = TunInfo {
-            name,
-            mtu: cfg.mtu,
-            offload,
-        };
-        Ok((reader, writer, info))
+        (reader, writer, TunInfo { name, mtu, offload })
     }
 }
 
@@ -235,6 +256,7 @@ impl RealTun {
 /// touching physical-LAN mDNS (`224.0.0.251`) or UPnP/SSDP (`239.255.255.250`).
 /// Routes attached to the TUN device are removed automatically by the kernel
 /// when the device closes.
+#[cfg(not(target_os = "android"))]
 fn configure_lan_discovery(dev: &tun_rs::AsyncDevice, name: &str, subnet: Ipv4Net) {
     let _ = (dev, name, subnet);
     #[cfg(target_os = "linux")]

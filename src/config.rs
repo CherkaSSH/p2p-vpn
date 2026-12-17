@@ -286,6 +286,30 @@ pub fn derive_virtual_ip(
     Ok(Ipv4Addr::from(u32::from(subnet.network()) + 1 + offset))
 }
 
+/// Use the same collision rules for the initial join and later profile edits.
+pub(crate) fn choose_peer_ip(
+    requested: Option<Ipv4Addr>,
+    subnet: Ipv4Net,
+    secret: &[u8; 32],
+    endpoint_id: &EndpointId,
+    taken: impl Fn(Ipv4Addr) -> bool,
+) -> Result<Ipv4Addr, VpnError> {
+    if let Some(ip) = requested {
+        if taken(ip) {
+            return Err(VpnError::Config(format!("{ip} is already used by a bootstrap peer")));
+        }
+        return Ok(ip);
+    }
+    let network_id = derive_network_id(secret);
+    for nonce in 0..1024 {
+        let ip = derive_virtual_ip(&network_id, endpoint_id, subnet, nonce)?;
+        if !taken(ip) {
+            return Ok(ip);
+        }
+    }
+    Err(VpnError::Config("could not derive a free IP".into()))
+}
+
 /// `true` if `ip` is a host address of `subnet` (not network/broadcast).
 pub fn is_assignable(ip: Ipv4Addr, subnet: Ipv4Net) -> bool {
     subnet.contains(&ip) && ip != subnet.network() && ip != subnet.broadcast()
@@ -695,33 +719,13 @@ impl Config {
         opts: NewConfigOpts,
     ) -> Result<Self, VpnError> {
         let subnet = invite.subnet()?;
-        let taken: Vec<Ipv4Addr> = invite
-            .bootstrap_peers
-            .iter()
-            .map(|p| Ipv4Addr::from(p.virtual_ip))
-            .collect();
-        let ip = match opts.ip {
-            Some(ip) => {
-                if taken.contains(&ip) {
-                    return Err(VpnError::Config(format!(
-                        "{ip} is already used by a bootstrap peer"
-                    )));
-                }
-                ip
-            }
-            None => {
-                let network_id = derive_network_id(&invite.network_secret);
-                let mut found = None;
-                for nonce in 0..1024u32 {
-                    let ip = derive_virtual_ip(&network_id, &secret_key.public(), subnet, nonce)?;
-                    if !taken.contains(&ip) {
-                        found = Some(ip);
-                        break;
-                    }
-                }
-                found.ok_or_else(|| VpnError::Config("could not derive a free IP".into()))?
-            }
-        };
+        let ip = choose_peer_ip(
+            opts.ip,
+            subnet,
+            &invite.network_secret,
+            &secret_key.public(),
+            |ip| invite.bootstrap_peers.iter().any(|p| p.virtual_ip == ip.octets()),
+        )?;
         let discovery = DiscoveryConfig {
             relays: invite.custom_relays.clone(),
             ..DiscoveryConfig::default()

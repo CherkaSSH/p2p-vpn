@@ -9,7 +9,7 @@ final class Network {
     private static final Pattern ADDRESS = Pattern.compile("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
     private final int base, mask, prefix;
 
-    Network(int address, int prefix) {
+    private Network(int address, int prefix) {
         if (prefix < 8 || prefix > 30) throw new IllegalArgumentException();
         this.prefix = prefix;
         mask = -1 << (32 - prefix);
