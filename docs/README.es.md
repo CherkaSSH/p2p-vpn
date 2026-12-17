@@ -50,7 +50,7 @@ Descarga el archivo correspondiente a tu sistema operativo y arquitectura en [Gi
 | --- | --- | --- |
 | Linux | `x86_64`, `aarch64`, `armv7`, `i686` | Archivos con `glibc` (2.28+) o `musl` |
 | macOS | `aarch64-darwin`, `x86_64-darwin` | Apple Silicon e Intel |
-| Windows | `x86_64`, `aarch64`, `i686` | Extrae el ZIP completo; mantén `wintun.dll` junto a `p2p-vpn.exe` |
+| Windows | `x86_64`, `aarch64`, `i686` | Ejecuta `p2p-vpn-setup.exe`. Crea una red o únete a una en **p2p-vpn** y abre **p2p-vpn Connect** desde Inicio. Para la versión portátil, extrae el ZIP completo. |
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Compilado para FreeBSD 14 |
 | NetBSD | `x86_64-netbsd` | Compilado para NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Compilación nativa de OpenBSD |

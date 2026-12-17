@@ -50,7 +50,7 @@ p2p-vpn status
 | --- | --- | --- |
 | Linux | `x86_64`, `aarch64`, `armv7`, `i686` | Збірки з `glibc` (2.28+) або `musl` |
 | macOS | `aarch64-darwin`, `x86_64-darwin` | Apple Silicon та Intel |
-| Windows | `x86_64`, `aarch64`, `i686` | Розпакуйте весь ZIP; `wintun.dll` має бути поруч із `p2p-vpn.exe` |
+| Windows | `x86_64`, `aarch64`, `i686` | Запустіть `p2p-vpn-setup.exe`, відкрийте **p2p-vpn** і створіть мережу або приєднайтеся до неї. Для підключення виберіть **p2p-vpn Connect** у меню «Пуск». ZIP доступний для запуску без встановлення. |
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Зібрано для FreeBSD 14 |
 | NetBSD | `x86_64-netbsd` | Зібрано для NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Нативна збірка OpenBSD |

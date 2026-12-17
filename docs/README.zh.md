@@ -50,7 +50,7 @@ p2p-vpn status
 | --- | --- | --- |
 | Linux | `x86_64`, `aarch64`, `armv7`, `i686` | 提供 `glibc`（2.28+）和 `musl` 版本 |
 | macOS | `aarch64-darwin`, `x86_64-darwin` | 支持 Apple Silicon 和 Intel |
-| Windows | `x86_64`, `aarch64`, `i686` | 请完整解压 ZIP，并将 `wintun.dll` 留在 `p2p-vpn.exe` 同目录 |
+| Windows | `x86_64`, `aarch64`, `i686` | 运行 `p2p-vpn-setup.exe`，在 **p2p-vpn** 中创建或加入网络，然后从开始菜单打开 **p2p-vpn Connect**。如需便携版，请完整解压 ZIP。 |
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | 基于 FreeBSD 14 构建 |
 | NetBSD | `x86_64-netbsd` | 基于 NetBSD 10 构建 |
 | OpenBSD | `x86_64-openbsd` | OpenBSD 原生构建 |

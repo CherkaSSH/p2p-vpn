@@ -50,7 +50,7 @@ Lade das passende Archiv aus den [GitHub Releases](https://github.com/CherkaSSH/
 | --- | --- | --- |
 | Linux | `x86_64`, `aarch64`, `armv7`, `i686` | `glibc` (2.28+) oder `musl` |
 | macOS | `aarch64-darwin`, `x86_64-darwin` | Apple Silicon und Intel |
-| Windows | `x86_64`, `aarch64`, `i686` | Gesamtes ZIP entpacken; `wintun.dll` neben `p2p-vpn.exe` belassen |
+| Windows | `x86_64`, `aarch64`, `i686` | `p2p-vpn-setup.exe` ausführen. In **p2p-vpn** ein Netzwerk erstellen oder einem beitreten, dann im Startmenü **p2p-vpn Connect** öffnen. Für die portable Version das ZIP vollständig entpacken. |
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Gebaut für FreeBSD 14 |
 | NetBSD | `x86_64-netbsd` | Gebaut für NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Nativer OpenBSD-Build |

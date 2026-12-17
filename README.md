@@ -17,7 +17,7 @@ Peer-to-peer Layer 3 mesh VPN built on [iroh](https://iroh.computer/) QUIC. Conn
 
 ### Desktop app
 
-1. Download the archive for your OS and CPU from [Releases](https://github.com/CherkaSSH/p2p-vpn/releases/latest), extract it, and run `p2p-vpn ui`.
+1. On Windows, run [p2p-vpn-setup.exe](https://github.com/CherkaSSH/p2p-vpn/releases/latest/download/p2p-vpn-setup.exe) and open **p2p-vpn** on your desktop. On other systems, extract the matching [release archive](https://github.com/CherkaSSH/p2p-vpn/releases/latest) and run `p2p-vpn ui`.
 2. On the first device, open **Create Network**, start the VPN, and copy an invite token.
 3. On the second device, open **Join via Invite**, paste the invite, and start the VPN.
 4. Check the Peers view for each device's virtual IP.
@@ -50,11 +50,17 @@ Grab the archive matching your OS and architecture from [GitHub Releases](https:
 | --- | --- | --- |
 | Linux | `x86_64`, `aarch64`, `armv7`, `i686` | `glibc` (2.28+) or `musl` archives |
 | macOS | `aarch64-darwin`, `x86_64-darwin` | Apple Silicon and Intel |
-| Windows | `x86_64`, `aarch64`, `i686` | Extract the full ZIP; keep `wintun.dll` next to `p2p-vpn.exe` |
+| Windows | `x86_64`, `aarch64`, `i686` | `p2p-vpn-setup.exe` selects the architecture and installs Wintun. For a portable copy, extract the entire matching ZIP. |
 | FreeBSD | `x86_64-freebsd`, `aarch64-freebsd` | Built against FreeBSD 14 |
 | NetBSD | `x86_64-netbsd` | Built against NetBSD 10 |
 | OpenBSD | `x86_64-openbsd` | Native OpenBSD build |
 | Android | `arm64-v8a`, `x86_64` | Signed APK (`p2p-vpn-android.apk`, package `tech.p2pvpn`) |
+
+### Windows
+
+After creating or joining a network, open **p2p-vpn Connect** from Start and approve the administrator prompt. Leave the console open while connected. Press **Ctrl+C** in that window to disconnect.
+
+Before updating or uninstalling, disconnect and quit p2p-vpn from the system tray. Run the new installer to update or remove p2p-vpn in Windows Settings → Apps. Both keep your profiles.
 
 ### Android
 
