@@ -490,6 +490,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
             zoom: 1.0,
             notify_peer_events: true,
             close_to_tray: true,
+            check_updates: true,
         },
         settings_path: None,
         applied: None,
@@ -513,6 +514,10 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         },
         service_busy: false,
         privilege_prompt: None,
+        update_info: None,
+        update_checking: false,
+        update_error: None,
+        update_dismissed: false,
     };
 
     for &(w, h) in &[
@@ -776,6 +781,10 @@ fn window_lifecycle_and_invite_generation_invariants() {
         service_status: ServiceStatus::default(),
         service_busy: false,
         privilege_prompt: None,
+        update_info: None,
+        update_checking: false,
+        update_error: None,
+        update_dismissed: false,
     };
 
     // Removing a live static peer prunes just that peer and blocks reconnects.
@@ -979,6 +988,10 @@ fn config_mismatch_and_identity_change_invalidate_invite() {
         service_status: ServiceStatus::default(),
         service_busy: false,
         privilege_prompt: None,
+        update_info: None,
+        update_checking: false,
+        update_error: None,
+        update_dismissed: false,
     };
 
     let (cfg_a, inv_a) = apply_init(&app.config_path, &InitForm::default()).unwrap();

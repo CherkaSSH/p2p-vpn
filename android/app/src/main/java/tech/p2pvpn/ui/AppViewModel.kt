@@ -28,6 +28,8 @@ import tech.p2pvpn.data.ProfileRecord
 import tech.p2pvpn.data.ProfileRepository
 import tech.p2pvpn.data.ThemeMode
 import tech.p2pvpn.data.TopologyConfig
+import tech.p2pvpn.data.UpdateChecker
+import tech.p2pvpn.data.UpdateInfo
 import tech.p2pvpn.data.VpnPhase
 import tech.p2pvpn.data.VpnSnapshot
 
@@ -96,6 +98,11 @@ data class AppUiState(
     val shareSheet: ShareTokenSheetState? = null,
     val incomingHubToken: String? = null,
     val pendingTopologyRestart: Boolean = false,
+    val checkUpdates: Boolean = true,
+    val updateInfo: UpdateInfo? = null,
+    val updateChecking: Boolean = false,
+    val updateError: String? = null,
+    val updateDismissed: Boolean = false,
     val isBusy: Boolean = false,
 ) {
     val activeRoute: SubRoute? get() = backStack.lastOrNull()
@@ -129,6 +136,7 @@ sealed interface UiEvent {
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = ProfileRepository(application.applicationContext)
+    private var startupUpdateChecked = false
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -171,6 +179,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     config = cfg,
                     theme = repo.getThemeMode(),
                     dynamicColor = repo.isDynamicColor(),
+                    checkUpdates = repo.isCheckUpdates(),
                     hostname = repo.getDefaultHostname(),
                     excludedApps = repo.getExcludedApps(),
                 )
@@ -183,9 +192,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     attemptedProfileId = cur.attemptedProfileId ?: loaded.selectedId,
                     themeMode = loaded.theme,
                     dynamicColor = loaded.dynamicColor,
+                    checkUpdates = loaded.checkUpdates,
                     defaultHostname = loaded.hostname,
                     excludedApps = loaded.excludedApps,
                 )
+            }
+            if (!startupUpdateChecked && loaded.checkUpdates) {
+                startupUpdateChecked = true
+                checkForUpdate()
+            }
+        }
+    }
+
+    fun setCheckUpdates(enabled: Boolean) {
+        repo.setCheckUpdates(enabled)
+        _uiState.update { it.copy(checkUpdates = enabled) }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(updateDismissed = true) }
+    }
+
+    fun checkForUpdate() {
+        if (_uiState.value.updateChecking) return
+        _uiState.update { it.copy(updateChecking = true, updateError = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { runCatching { UpdateChecker.checkForUpdate() } }
+            res.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        updateChecking = false,
+                        updateError = null,
+                        updateInfo = info,
+                        updateDismissed = if (info.updateAvailable) false else it.updateDismissed,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        updateChecking = false,
+                        updateError = err.message ?: "Update check failed",
+                    )
+                }
             }
         }
     }
@@ -671,6 +719,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val config: ProfileConfigSummary?,
         val theme: ThemeMode,
         val dynamicColor: Boolean,
+        val checkUpdates: Boolean,
         val hostname: String,
         val excludedApps: Set<String>,
     )

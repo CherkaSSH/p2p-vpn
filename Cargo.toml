@@ -46,6 +46,7 @@ jni = "0.21"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "accesskit"] }
 ratatui = "0.29"

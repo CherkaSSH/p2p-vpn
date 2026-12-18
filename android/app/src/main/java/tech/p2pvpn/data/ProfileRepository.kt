@@ -276,6 +276,12 @@ class ProfileRepository(private val appContext: Context) {
         prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
     }
 
+    fun isCheckUpdates(): Boolean = prefs.getBoolean(KEY_CHECK_UPDATES, true)
+
+    fun setCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHECK_UPDATES, enabled).apply()
+    }
+
     fun getDefaultHostname(): String = prefs.getString(KEY_HOSTNAME, "android").orEmpty().ifBlank { "android" }
 
     fun setDefaultHostname(hostname: String) {
@@ -300,6 +306,7 @@ class ProfileRepository(private val appContext: Context) {
         const val KEY_SELECTED = "selected"
         const val KEY_THEME = "theme"
         const val KEY_DYNAMIC_COLOR = "dynamicColor"
+        const val KEY_CHECK_UPDATES = "checkUpdates"
         const val KEY_HOSTNAME = "hostname"
         const val KEY_EXCLUDED_APPS = "excludedApps"
         const val KEY_ASKED_NOTIFICATIONS = "askedNotifications"

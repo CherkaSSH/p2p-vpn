@@ -161,6 +161,17 @@ pub(super) fn spawn_worker(
                                 ctx.request_repaint();
                             });
                         }
+                        WorkerCmd::CheckUpdate => {
+                            let tx = tx_ev.clone();
+                            let ctx = ctx.clone();
+                            tokio::spawn(async move {
+                                let res = p2p_vpn::update::check_for_update()
+                                    .await
+                                    .map_err(|e| format!("{e:#}"));
+                                let _ = tx.send(WorkerEvent::UpdateChecked(res));
+                                ctx.request_repaint();
+                            });
+                        }
                     }
                 }
             }

@@ -18,6 +18,8 @@ pub(crate) struct UiSettings {
     pub(crate) notify_peer_events: bool,
     /// Hide window to system tray when closed instead of quitting.
     pub(crate) close_to_tray: bool,
+    /// Check GitHub Releases for newer versions on startup.
+    pub(crate) check_updates: bool,
 }
 
 impl Default for UiSettings {
@@ -29,6 +31,7 @@ impl Default for UiSettings {
             zoom: 1.0,
             notify_peer_events: true,
             close_to_tray: true,
+            check_updates: true,
         }
     }
 }
@@ -532,6 +535,30 @@ impl VpnApp {
         paint_hairline_divider(ui);
         ui.add_space(4.0);
 
+        let mut check_updates = self.settings.check_updates;
+        text_with_control(
+            ui,
+            TOGGLE_SIZE.x,
+            |ui| {
+                setting_text(
+                    ui,
+                    "Check for updates on startup",
+                    "Query GitHub Releases in the background when opening the app",
+                )
+            },
+            |ui| {
+                toggle_switch(ui, &mut check_updates, "Check for updates on startup");
+            },
+        );
+        if check_updates != self.settings.check_updates {
+            self.settings.check_updates = check_updates;
+            self.save_settings();
+        }
+
+        ui.add_space(4.0);
+        paint_hairline_divider(ui);
+        ui.add_space(4.0);
+
         let galley = button_galley(ui, s.shortcuts_open);
         text_with_control(
             ui,
@@ -561,7 +588,31 @@ impl VpnApp {
         let mut copy: Option<(String, &str)> = None;
 
         kv_row(ui, s.version, key_w, |ui| {
-            ui.label(mono_text(env!("CARGO_PKG_VERSION"), 12.0).color(pal().text_primary));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                ui.label(mono_text(env!("CARGO_PKG_VERSION"), 12.0).color(pal().text_primary));
+                if self.update_checking {
+                    ui.label(body_text("Checking...", 11.5).color(pal().text_muted));
+                } else if let Some(info) = self.update_info.clone() {
+                    if info.update_available {
+                        status_pill(
+                            ui,
+                            pal().accent,
+                            &format!("v{} available", info.latest_version),
+                        );
+                        if secondary_button(ui, "Open release").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(info.release_url));
+                        }
+                    } else {
+                        status_pill(ui, pal().green, "Up to date");
+                    }
+                } else if let Some(err) = &self.update_error {
+                    ui.label(body_text(err, 11.5).color(pal().red));
+                }
+                if !self.update_checking && secondary_button(ui, "Check for updates").clicked() {
+                    self.request_update_check();
+                }
+            });
         });
         kv_divider(ui);
         kv_row(ui, s.daemon, key_w, |ui| {
@@ -1234,6 +1285,7 @@ mod tests {
             zoom: 1.25,
             notify_peer_events: false,
             close_to_tray: false,
+            check_updates: false,
         };
         saved.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

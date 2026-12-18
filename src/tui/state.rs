@@ -176,6 +176,8 @@ pub(super) struct TuiApp {
     pub(super) settings: UiSettings,
     pub(super) settings_path: Option<PathBuf>,
     pub(super) settings_row: usize,
+    pub(super) update_info: Option<p2p_vpn::update::UpdateInfo>,
+    pub(super) update_error: Option<String>,
     pub(super) service_status: ServiceStatus,
     pub(super) service_busy: bool,
     pub(super) sudo_prompt: Option<SudoPrompt>,
@@ -250,6 +252,8 @@ impl TuiApp {
             toast: None,
             should_quit: false,
             pending_clipboard: None,
+            update_info: None,
+            update_error: None,
         };
         app.sync_theme_and_lang();
         app.reload_disk_state();
@@ -258,6 +262,9 @@ impl TuiApp {
         }
         let _ = app.tx_cmd.send(WorkerCmd::RefreshStatus);
         let _ = app.tx_cmd.send(WorkerCmd::RefreshService);
+        if app.settings.check_updates {
+            let _ = app.tx_cmd.send(WorkerCmd::CheckUpdate);
+        }
         app
     }
 
@@ -546,6 +553,21 @@ impl TuiApp {
                         self.notify_ok(tr().federation.toast_token_copied);
                     }
                     Err(e) => self.notify_err(e),
+                },
+                WorkerEvent::UpdateChecked(res) => match res {
+                    Ok(info) => {
+                        self.update_error = None;
+                        if info.update_available {
+                            self.notify_ok(format!(
+                                "Update available: v{} ({})",
+                                info.latest_version, info.release_url
+                            ));
+                        }
+                        self.update_info = Some(info);
+                    }
+                    Err(e) => {
+                        self.update_error = Some(e);
+                    }
                 },
             }
         }

@@ -1261,6 +1261,18 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
                 env!("CARGO_PKG_VERSION"),
                 Style::default().fg(pal.text_primary),
             ),
+            if let Some(info) = &app.update_info {
+                if info.update_available {
+                    Span::styled(
+                        format!(" (v{} available)", info.latest_version),
+                        Style::default().fg(pal.accent),
+                    )
+                } else {
+                    Span::styled(" (up to date)", Style::default().fg(pal.green))
+                }
+            } else {
+                Span::raw("")
+            },
             Span::raw("    "),
             Span::styled(
                 format!("{}: ", s.daemon),

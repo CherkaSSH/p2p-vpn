@@ -30,6 +30,8 @@ pub mod protocol;
 pub mod routing;
 #[cfg(not(target_os = "android"))]
 pub mod service;
+#[cfg(not(target_os = "android"))]
+pub mod update;
 mod transport;
 pub mod tun;
 pub use error::VpnError;

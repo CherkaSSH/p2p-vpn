@@ -83,8 +83,15 @@ impl VpnApp {
             service_status: ServiceStatus::default(),
             service_busy: false,
             privilege_prompt: None,
+            update_info: None,
+            update_checking: false,
+            update_error: None,
+            update_dismissed: false,
         };
         app.prepare_profile();
+        if app.settings.check_updates {
+            app.request_update_check();
+        }
         if let Some(uri) = initial_uri {
             app.handle_open_uri(uri);
         }
@@ -232,6 +239,55 @@ impl VpnApp {
                         && (self.meshes.active.is_none() || cfg!(target_os = "linux"));
                     if can_restart && primary_button(ui, tr().settings.service_restart).clicked() {
                         self.trigger_service_action(ServiceAction::Restart);
+                    }
+                });
+            });
+        ui.add_space(12.0);
+    }
+
+    pub(super) fn request_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        let _ = self.tx_cmd.send(WorkerCmd::CheckUpdate);
+    }
+
+    pub(super) fn show_update_banner(&mut self, ui: &mut egui::Ui) {
+        if self.update_dismissed {
+            return;
+        }
+        let Some(info) = self.update_info.clone().filter(|i| i.update_available) else {
+            return;
+        };
+        let p = pal();
+        Frame::new()
+            .fill(theme::alpha(p.accent, 16))
+            .stroke(Stroke::new(1.0, theme::alpha(p.accent, 90)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            body_text(
+                                format!(
+                                    "Update available: p2p-vpn v{} (current v{}).",
+                                    info.latest_version, info.current_version
+                                ),
+                                12.5,
+                            )
+                            .color(p.text_primary),
+                        )
+                        .wrap(),
+                    );
+                    if primary_button(ui, "Open release").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(info.release_url));
+                    }
+                    if secondary_button(ui, "Dismiss").clicked() {
+                        self.update_dismissed = true;
                     }
                 });
             });
@@ -506,6 +562,21 @@ impl VpnApp {
                     }
                     Err(e) => self.notify_err(e),
                 },
+                WorkerEvent::UpdateChecked(res) => {
+                    self.update_checking = false;
+                    match res {
+                        Ok(info) => {
+                            self.update_error = None;
+                            if info.update_available {
+                                self.update_dismissed = false;
+                            }
+                            self.update_info = Some(info);
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e);
+                        }
+                    }
+                }
             }
         }
         if let Some(t) = &self.toast

@@ -1,5 +1,7 @@
 package tech.p2pvpn.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -114,6 +116,7 @@ fun StatusScreen(
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
+    onDismissUpdate: () -> Unit,
     onOpenProfileSwitcher: () -> Unit,
     onNavigate: (SubRoute) -> Unit,
     onSwitchTab: (PrimaryTab) -> Unit,
@@ -203,6 +206,15 @@ fun StatusScreen(
                             onCopied = onCopied,
                         )
                     }
+                    if (state.updateInfo?.updateAvailable == true && !state.updateDismissed) {
+                        item {
+                            UpdateAvailableBanner(
+                                latestVersion = state.updateInfo.latestVersion,
+                                releaseUrl = state.updateInfo.releaseUrl,
+                                onDismiss = onDismissUpdate,
+                            )
+                        }
+                    }
                     if (state.pendingTopologyRestart) {
                         item { TopologyRestartBanner(onReconnect = onReconnect) }
                     }
@@ -253,6 +265,15 @@ fun StatusScreen(
                         onNavigate = onNavigate,
                         onCopied = onCopied,
                     )
+                }
+                if (state.updateInfo?.updateAvailable == true && !state.updateDismissed) {
+                    item {
+                        UpdateAvailableBanner(
+                            latestVersion = state.updateInfo.latestVersion,
+                            releaseUrl = state.updateInfo.releaseUrl,
+                            onDismiss = onDismissUpdate,
+                        )
+                    }
                 }
                 if (state.pendingTopologyRestart) {
                     item { TopologyRestartBanner(onReconnect = onReconnect) }
@@ -659,6 +680,46 @@ private fun MetricItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    latestVersion: String,
+    releaseUrl: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    SegmentedItemSurface(index = 0, count = 1) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Update available: v$latestVersion",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                )
+                Text(
+                    text = "A newer release of p2p-vpn is available on GitHub.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss")
+            }
+            FilledTonalButton(
+                onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)))
+                },
+            ) {
+                Text("Open")
+            }
+        }
     }
 }
 

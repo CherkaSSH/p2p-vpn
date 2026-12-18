@@ -238,6 +238,7 @@ impl VpnApp {
         });
 
         ui.add_space(16.0);
+        self.show_update_banner(ui);
         self.show_config_mismatch_banner(ui);
         self.show_pending_requests_card(ui);
         self.show_pending_merges_card(ui);
@@ -479,6 +480,7 @@ impl VpnApp {
         });
 
         ui.add_space(16.0);
+        self.show_update_banner(ui);
 
         // Start-daemon banner, tinted with the palette's warning color.
         let mut copy_req: Option<(String, &'static str)> = None;

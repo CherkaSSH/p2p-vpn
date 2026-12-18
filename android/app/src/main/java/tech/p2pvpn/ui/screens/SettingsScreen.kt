@@ -4,6 +4,7 @@ import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -26,12 +27,14 @@ import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -65,6 +68,8 @@ fun SettingsScreen(
     state: AppUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
+    onSetCheckUpdates: (Boolean) -> Unit,
+    onCheckForUpdate: () -> Unit,
     onSetDefaultHostname: (String) -> Boolean,
     onNavigate: (SubRoute) -> Unit,
     onMessage: (String) -> Unit,
@@ -253,6 +258,89 @@ fun SettingsScreen(
                     subtitle = state.defaultHostname,
                     onClick = { showHostDialog = true },
                 )
+            }
+
+            item {
+                SectionHeading("Updates")
+                SegmentedItemSurface(index = 0, count = 2) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Check for updates on startup", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Query GitHub Releases when opening the app",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.checkUpdates,
+                            onCheckedChange = onSetCheckUpdates,
+                        )
+                    }
+                }
+            }
+
+            item {
+                SegmentedItemSurface(index = 1, count = 2) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Version ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                            val subtitle = when {
+                                state.updateChecking -> "Checking GitHub Releases..."
+                                state.updateInfo?.updateAvailable == true ->
+                                    "Update available: v${state.updateInfo.latestVersion}"
+                                state.updateInfo != null -> "Up to date"
+                                state.updateError != null -> state.updateError
+                                else -> "Tap Check to look for new releases"
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.updateError != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        val info = state.updateInfo
+                        if (info?.updateAvailable == true) {
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)),
+                                    )
+                                },
+                            ) {
+                                Text("Open")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onCheckForUpdate,
+                                enabled = !state.updateChecking,
+                            ) {
+                                Text(if (state.updateChecking) "..." else "Check")
+                            }
+                        }
+                    }
+                }
             }
 
             item {

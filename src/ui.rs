@@ -146,6 +146,7 @@ pub(crate) enum WorkerCmd {
         toast: String,
     },
     FetchHubToken,
+    CheckUpdate,
 }
 
 pub(crate) enum WorkerEvent {
@@ -172,6 +173,7 @@ pub(crate) enum WorkerEvent {
         result: std::result::Result<DaemonStatus, String>,
     },
     HubToken(std::result::Result<String, String>),
+    UpdateChecked(std::result::Result<p2p_vpn::update::UpdateInfo, String>),
 }
 
 #[derive(Clone, Debug)]
@@ -400,6 +402,10 @@ struct VpnApp {
     service_status: ServiceStatus,
     service_busy: bool,
     privilege_prompt: Option<PrivilegePrompt>,
+    update_info: Option<p2p_vpn::update::UpdateInfo>,
+    update_checking: bool,
+    update_error: Option<String>,
+    update_dismissed: bool,
 }
 
 #[derive(Clone, Copy)]

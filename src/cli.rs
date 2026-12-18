@@ -202,6 +202,8 @@ pub enum Command {
         #[command(subcommand)]
         action: ProfileCommand,
     },
+    /// Check GitHub Releases for a newer version of p2p-vpn.
+    Update,
 }
 
 #[derive(Subcommand, Debug)]
@@ -696,6 +698,22 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Service { action } => run_service(action, profile, json),
         Command::Hub { action } => run_hub(action, profile, json).await,
         Command::Profile { action } => run_profile(action, json),
+        Command::Update => {
+            let info = p2p_vpn::update::check_for_update().await?;
+            if json {
+                return print_json(&info);
+            }
+            if info.update_available {
+                println!(
+                    "Update available: v{} (current: v{})",
+                    info.latest_version, info.current_version
+                );
+                println!("Download: {}", info.release_url);
+            } else {
+                println!("p2p-vpn v{} is up to date.", info.current_version);
+            }
+            Ok(())
+        }
     }
 }
 

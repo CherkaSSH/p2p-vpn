@@ -330,6 +330,10 @@ jobs:
           - **CLI `init` / `join`:** automatically restarts the active system service when run as root, or warns prominently when a manual/elevated restart is required.
           - **Desktop GUI & TUI:** automatically restarts an active service when Setup overwrites `config.toml`, invalidates stale invites on service restart or daemon identity change, and displays a mismatch banner with a one-click Restart button on the Dashboard and Invite tabs.
 
+          ### Update checker
+
+          - Added GitHub Releases update checking across CLI (`p2p-vpn update`), desktop GUI, TUI, and Android (`Settings` -> `Updates`, plus a dismissible banner when a newer release is available).
+
           INTRO
           else
             : > notes.md
