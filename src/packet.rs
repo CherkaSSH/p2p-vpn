@@ -9,440 +9,154 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use ipnet::Ipv4Net;
-use rustc_hash::FxHashMap;
 
-use crate::VpnError;
+pub use crate::transport::{
+    fragment::{
+        FRAG_HDR_LEN, FRAG_MAGIC, MAX_FRAGS, MAX_REASSEMBLED_PACKET_LEN, REASSEMBLY_CAPACITY,
+    },
+    ipv4::{
+        IP_PROTO_IGMP, IP_PROTO_TCP, IP_PROTO_UDP, IPV4_MIN_HEADER_LEN,
+        VIRTIO_NET_HDR_F_NEEDS_CSUM, VIRTIO_NET_HDR_GSO_NONE, VIRTIO_NET_HDR_GSO_TCPV4,
+        VIRTIO_NET_HDR_GSO_UDP_L4, VNET_HDR_LEN, ipv4_proto, is_raw_ipv4,
+    },
+};
+use crate::{
+    VpnError,
+    transport::{buffer, fragment, frame, ipv4, offload},
+};
 
-pub const IPV4_MIN_HEADER_LEN: usize = 20;
-pub const IP_PROTO_IGMP: u8 = 2;
-pub const IP_PROTO_UDP: u8 = 17;
-pub const IP_PROTO_TCP: u8 = 6;
-pub const VNET_HDR_LEN: usize = 10;
-pub const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
-pub const VIRTIO_NET_HDR_GSO_NONE: u8 = 0;
-pub const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1;
-pub const VIRTIO_NET_HDR_GSO_UDP_L4: u8 = 5;
-/// Minecraft Java Edition LAN world announcement multicast group (`224.0.2.60:4445`).
+/// Minecraft Java Edition LAN world announcement multicast group.
 pub const MINECRAFT_LAN_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 2, 60);
-const ALL_ROUTERS_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 2);
-const IGMPV3_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 22);
+pub const REASSEMBLY_TTL: Duration = Duration::from_nanos(fragment::REASSEMBLY_TTL_NS as u64);
 
-pub const FRAG_MAGIC: u8 = 0xF1;
-pub const FRAG_HDR_LEN: usize = 5;
-pub const MAX_FRAGS: usize = 8;
-pub const REASSEMBLY_CAPACITY: usize = 64;
-pub const REASSEMBLY_TTL: Duration = Duration::from_secs(2);
-pub const MAX_REASSEMBLED_PACKET_LEN: usize = 9216;
+// The only implementations of the byte storage contracts in transport/buffer.rs.
+impl buffer::Buffer for Bytes {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        self
+    }
 
-/// Returns `(src, dst)` of a well-formed IPv4 packet.
+    fn from_vec(v: Vec<u8>) -> Self {
+        Self::from(v)
+    }
+
+    #[inline]
+    fn shared(&self, start: usize, end: usize) -> Self {
+        self.slice(start..end)
+    }
+
+    #[inline]
+    fn advance(&mut self, n: usize) {
+        bytes::Buf::advance(self, n);
+    }
+
+    #[inline]
+    fn split_prefix(&mut self, len: usize) -> Self {
+        self.split_to(len)
+    }
+}
+
+impl buffer::Slab<Bytes> for BytesMut {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    #[inline]
+    fn reserve(&mut self, needed: usize, preferred: usize) {
+        if self.capacity() - self.len() < needed {
+            self.reserve(preferred);
+        }
+    }
+
+    #[inline]
+    fn append(&mut self, data: &[u8]) {
+        self.extend_from_slice(data);
+    }
+
+    #[inline]
+    fn take_after(&mut self, skip: usize) -> Bytes {
+        bytes::Buf::advance(self, skip);
+        self.split().freeze()
+    }
+}
+
+#[inline]
+fn addrs(ip: ipv4::Ipv4) -> (Ipv4Addr, Ipv4Addr) {
+    (ip.src.into(), ip.dst.into())
+}
+
+/// Accepts IPv4 options and trailing padding, but not a truncated packet.
 #[inline]
 pub fn parse_ipv4_addrs(pkt: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
-    if pkt.len() < IPV4_MIN_HEADER_LEN || pkt[0] >> 4 != 4 {
-        return None;
-    }
-    let ihl_bytes = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl_bytes < IPV4_MIN_HEADER_LEN || pkt.len() < ihl_bytes {
-        return None;
-    }
-    let total_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
-    if total_len < ihl_bytes || total_len > pkt.len() {
-        return None;
-    }
-    let src = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
-    let dst = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
-    Some((src, dst))
+    ipv4::inspect(pkt, false).map(addrs)
 }
 
-#[inline]
-pub fn is_raw_ipv4(datagram: &[u8]) -> bool {
-    !datagram.is_empty() && datagram[0] >> 4 == 4
-}
-
-/// IPv4 protocol number (`pkt[9]`) for a validated IPv4 packet.
-#[inline]
-pub fn ipv4_proto(pkt: &[u8]) -> Option<u8> {
-    (pkt.len() >= IPV4_MIN_HEADER_LEN && pkt[0] >> 4 == 4).then_some(pkt[9])
-}
-
-/// Destinations replicated across connected mesh peers for LAN discovery:
-/// subnet broadcast, limited broadcast (`255.255.255.255`), and IPv4 multicast
-/// excluding router/IGMP control groups (`224.0.0.2`, `224.0.0.22`).
+/// Broadcasts and multicast destinations eligible for mesh discovery.
 #[inline]
 pub fn is_mesh_group_dst(dst: Ipv4Addr, subnet: Ipv4Net) -> bool {
-    dst == subnet.broadcast()
-        || dst.is_broadcast()
-        || (dst.is_multicast() && dst != ALL_ROUTERS_MULTICAST && dst != IGMPV3_MULTICAST)
+    ipv4::is_group(dst.into(), subnet.broadcast().into())
 }
 
-/// IPv4 multicast outside the `224.0.0.0/24` link-local control block (e.g.
-/// Minecraft LAN `224.0.2.60`, SSDP `239.255.255.250`, game/app multicast).
+/// Multicast outside the link-local control block.
 #[inline]
 pub fn is_routable_multicast(dst: Ipv4Addr) -> bool {
-    if !dst.is_multicast() {
-        return false;
-    }
-    let [a, b, c, _] = dst.octets();
-    !(a == 224 && b == 0 && c == 0)
+    ipv4::routable_multicast(dst.into())
 }
 
-/// Returns a copy of IPv4 packet `pkt` with its destination rewritten to
-/// `new_dst`, updating the IPv4 header checksum and (for unfragmented UDP with
-/// a non-zero checksum) incrementally updating the UDP checksum per RFC 1624.
+/// Rewrite the destination and update the IPv4 and nonzero UDP checksums.
 pub fn rewrite_ipv4_dst(pkt: &[u8], new_dst: Ipv4Addr) -> Option<Bytes> {
-    if pkt.len() < IPV4_MIN_HEADER_LEN || pkt[0] >> 4 != 4 {
-        return None;
-    }
-    let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl < IPV4_MIN_HEADER_LEN || pkt.len() < ihl {
-        return None;
-    }
-    let total_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
-    if total_len < ihl || total_len > pkt.len() {
-        return None;
-    }
-    let mut out = pkt[..total_len].to_vec();
-    let old_dst = [out[16], out[17], out[18], out[19]];
-    let new_octets = new_dst.octets();
-    out[16..20].copy_from_slice(&new_octets);
-
-    // Recompute IPv4 header checksum.
-    out[10] = 0;
-    out[11] = 0;
-    let mut sum: u32 = 0;
-    for w in out[..ihl].as_chunks::<2>().0 {
-        sum += u16::from_be_bytes(*w) as u32;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    out[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
-
-    // Update UDP checksum incrementally when non-zero and at fragment offset 0.
-    let frag_off = u16::from_be_bytes([out[6], out[7]]) & 0x1fff;
-    if out[9] == IP_PROTO_UDP && frag_off == 0 && total_len >= ihl + 8 {
-        let old_csum = u16::from_be_bytes([out[ihl + 6], out[ihl + 7]]);
-        if old_csum != 0 {
-            let next = update_csum_ipv4_addr(old_csum, old_dst, new_octets);
-            let udp_csum = if next == 0 { 0xffff } else { next };
-            out[ihl + 6..ihl + 8].copy_from_slice(&udp_csum.to_be_bytes());
-        }
-    }
-    Some(Bytes::from(out))
+    offload::rewrite_ipv4_dst(pkt, new_dst.octets())
 }
 
-#[inline]
-fn update_csum_ipv4_addr(old_csum: u16, old: [u8; 4], new: [u8; 4]) -> u16 {
-    let mut sum = u32::from(!old_csum);
-    sum += u32::from(!u16::from_be_bytes([old[0], old[1]]));
-    sum += u32::from(!u16::from_be_bytes([old[2], old[3]]));
-    sum += u32::from(u16::from_be_bytes([new[0], new[1]]));
-    sum += u32::from(u16::from_be_bytes([new[2], new[3]]));
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-
-/// Validates a Linux `IFF_VNET_HDR` frame (`[10-byte virtio_net_hdr | IPv4 packet]`)
-/// received from a peer before delivering it directly to a vnet-enabled TUN device.
-/// Returns the IPv4 `(src, dst)` addresses on success.
-#[inline]
+/// Check peer-supplied VNET metadata before delivery to an offload device.
 pub fn validate_vnet_ipv4(frame: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
-    if frame.len() < VNET_HDR_LEN + IPV4_MIN_HEADER_LEN {
-        return None;
-    }
-    let flags = frame[0];
-    let gso_type = frame[1];
-    if flags & !VIRTIO_NET_HDR_F_NEEDS_CSUM != 0 {
-        return None;
-    }
-    if gso_type != VIRTIO_NET_HDR_GSO_NONE && gso_type != VIRTIO_NET_HDR_GSO_TCPV4 {
-        return None;
-    }
-    let hdr_len = u16::from_le_bytes([frame[2], frame[3]]) as usize;
-    let gso_size = u16::from_le_bytes([frame[4], frame[5]]) as usize;
-    let csum_start = u16::from_le_bytes([frame[6], frame[7]]) as usize;
-    let csum_offset = u16::from_le_bytes([frame[8], frame[9]]) as usize;
-
-    let pkt = &frame[VNET_HDR_LEN..];
-    if pkt[0] >> 4 != 4 {
-        return None;
-    }
-    let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl < IPV4_MIN_HEADER_LEN || pkt.len() < ihl {
-        return None;
-    }
-    if hdr_len > pkt.len() {
-        return None;
-    }
-    if flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0
-        && csum_start.checked_add(csum_offset)?.checked_add(2)? > pkt.len()
-    {
-        return None;
-    }
-    if gso_type == VIRTIO_NET_HDR_GSO_NONE {
-        let total_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
-        if total_len < ihl || total_len > pkt.len() {
-            return None;
-        }
-    } else {
-        // TCPv4 GSO: require sane MSS and complete TCP header.
-        if pkt[9] != IP_PROTO_TCP || gso_size < 64 || pkt.len() < ihl + 20 {
-            return None;
-        }
-        let tcp_hdr_len = ((pkt[ihl + 12] >> 4) as usize) * 4;
-        if !(20..=60).contains(&tcp_hdr_len) || pkt.len() < ihl + tcp_hdr_len {
-            return None;
-        }
-    }
-    let src = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
-    let dst = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
-    Some((src, dst))
+    frame::validate_vnet_ipv4(frame).map(addrs)
 }
 
-/// Parses `(src, dst)` of an IPv4 packet inside a local Linux `IFF_VNET_HDR` frame
-/// (which may be a GSO super-packet whose IPv4 `total_len` is 0 or equals `pkt.len()`).
-#[inline]
+/// A local GSO super-packet may not have a finalized IPv4 total length.
 pub fn parse_vnet_ipv4_addrs(frame: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
-    if frame.len() < VNET_HDR_LEN + IPV4_MIN_HEADER_LEN {
-        return None;
-    }
-    let pkt = &frame[VNET_HDR_LEN..];
-    if pkt[0] >> 4 != 4 {
-        return None;
-    }
-    let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl < IPV4_MIN_HEADER_LEN || pkt.len() < ihl {
-        return None;
-    }
-    let src = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
-    let dst = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
-    Some((src, dst))
+    ipv4::inspect(frame::strip_vnet(frame), true).map(addrs)
 }
 
-#[inline]
-fn internet_checksum_sum(data: &[u8]) -> u32 {
-    let mut sum: u32 = 0;
-    let (chunks, rem) = data.as_chunks::<2>();
-    for w in chunks {
-        sum += u16::from_be_bytes(*w) as u32;
-    }
-    if let Some(&last) = rem.first() {
-        sum += (u16::from(last) << 8) as u32;
-    }
-    sum
-}
-
-#[inline]
-fn fold_checksum(mut sum: u32) -> u16 {
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-
-fn set_ipv4_checksum(pkt: &mut [u8], ihl: usize) {
-    pkt[10] = 0;
-    pkt[11] = 0;
-    let csum = fold_checksum(internet_checksum_sum(&pkt[..ihl]));
-    pkt[10..12].copy_from_slice(&csum.to_be_bytes());
-}
-
-fn transport_checksum_ipv4(pkt: &[u8], ihl: usize, proto: u8) -> u16 {
-    let payload = &pkt[ihl..];
-    let mut sum: u32 = 0;
-    sum += u16::from_be_bytes([pkt[12], pkt[13]]) as u32;
-    sum += u16::from_be_bytes([pkt[14], pkt[15]]) as u32;
-    sum += u16::from_be_bytes([pkt[16], pkt[17]]) as u32;
-    sum += u16::from_be_bytes([pkt[18], pkt[19]]) as u32;
-    sum += u32::from(proto);
-    sum += payload.len() as u32;
-    sum += internet_checksum_sum(payload);
-    fold_checksum(sum)
-}
-
-/// Converts a Linux `IFF_VNET_HDR` frame into one or more plain IPv4 packets
-/// with finalized checksums (splitting TCPv4/UDP_L4 GSO super-packets when needed).
+/// Finalize checksums and expand a local VNET frame into plain IPv4 packets.
 pub fn split_vnet_to_ip(frame: &Bytes, out: &mut Vec<Bytes>) {
-    if frame.len() < VNET_HDR_LEN + IPV4_MIN_HEADER_LEN {
-        return;
-    }
-    let flags = frame[0];
-    let gso_type = frame[1];
-    let gso_size = u16::from_le_bytes([frame[4], frame[5]]) as usize;
-    let csum_start = u16::from_le_bytes([frame[6], frame[7]]) as usize;
-    let csum_offset = u16::from_le_bytes([frame[8], frame[9]]) as usize;
-    let pkt = &frame[VNET_HDR_LEN..];
-    if pkt[0] >> 4 != 4 {
-        return;
-    }
-    let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl < IPV4_MIN_HEADER_LEN || pkt.len() < ihl {
-        return;
-    }
-
-    if gso_type == VIRTIO_NET_HDR_GSO_NONE {
-        if flags & VIRTIO_NET_HDR_F_NEEDS_CSUM == 0 {
-            // Zero-copy slice past the 10-byte virtio header.
-            out.push(frame.slice(VNET_HDR_LEN..));
-            return;
-        }
-        let mut buf = pkt.to_vec();
-        if let Some(pos) = csum_start.checked_add(csum_offset)
-            && pos + 2 <= buf.len()
-        {
-            // Kernel pre-populates buf[pos..pos+2] with the ones'-complement
-            // pseudo-header sum; folding over [csum_start..] completes it.
-            let csum = fold_checksum(internet_checksum_sum(&buf[csum_start..]));
-            let csum = if buf[9] == IP_PROTO_UDP && csum == 0 {
-                0xffff
-            } else {
-                csum
-            };
-            buf[pos..pos + 2].copy_from_slice(&csum.to_be_bytes());
-        }
-        out.push(Bytes::from(buf));
-        return;
-    }
-
-    if gso_size == 0 {
-        return;
-    }
-    let proto = pkt[9];
-    if gso_type == VIRTIO_NET_HDR_GSO_TCPV4 && proto == IP_PROTO_TCP {
-        if pkt.len() < ihl + 20 {
-            return;
-        }
-        let tcp_hdr_len = ((pkt[ihl + 12] >> 4) as usize) * 4;
-        let hdr_len = ihl + tcp_hdr_len;
-        if !(20..=60).contains(&tcp_hdr_len) || pkt.len() < hdr_len {
-            return;
-        }
-        let payload = &pkt[hdr_len..];
-        let base_ip_id = u16::from_be_bytes([pkt[4], pkt[5]]);
-        let base_seq = u32::from_be_bytes([pkt[ihl + 4], pkt[ihl + 5], pkt[ihl + 6], pkt[ihl + 7]]);
-        let n_chunks = payload.len().div_ceil(gso_size).max(1);
-        let mut slab = BytesMut::with_capacity(n_chunks * hdr_len + payload.len());
-        for (idx, chunk) in payload.chunks(gso_size).enumerate() {
-            let seg_len = hdr_len + chunk.len();
-            let start = slab.len();
-            slab.put_slice(&pkt[..hdr_len]);
-            slab.put_slice(chunk);
-            let seg = &mut slab[start..start + seg_len];
-            seg[2..4].copy_from_slice(&(seg_len as u16).to_be_bytes());
-            seg[4..6].copy_from_slice(&base_ip_id.wrapping_add(idx as u16).to_be_bytes());
-            set_ipv4_checksum(seg, ihl);
-            let seq = base_seq.wrapping_add((idx * gso_size) as u32);
-            seg[ihl + 4..ihl + 8].copy_from_slice(&seq.to_be_bytes());
-            // Clear FIN (0x01) and PSH (0x08) on non-final segments.
-            if idx + 1 < n_chunks {
-                seg[ihl + 13] &= !(0x01 | 0x08);
-            }
-            seg[ihl + 16] = 0;
-            seg[ihl + 17] = 0;
-            let tcp_csum = transport_checksum_ipv4(seg, ihl, IP_PROTO_TCP);
-            seg[ihl + 16..ihl + 18].copy_from_slice(&tcp_csum.to_be_bytes());
-        }
-        let frozen = slab.freeze();
-        let mut off = 0;
-        for chunk in payload.chunks(gso_size) {
-            let seg_len = hdr_len + chunk.len();
-            out.push(frozen.slice(off..off + seg_len));
-            off += seg_len;
-        }
-    } else if gso_type == VIRTIO_NET_HDR_GSO_UDP_L4 && proto == IP_PROTO_UDP {
-        let hdr_len = ihl + 8;
-        if pkt.len() < hdr_len {
-            return;
-        }
-        let payload = &pkt[hdr_len..];
-        let base_ip_id = u16::from_be_bytes([pkt[4], pkt[5]]);
-        let n_chunks = payload.len().div_ceil(gso_size).max(1);
-        let mut slab = BytesMut::with_capacity(n_chunks * hdr_len + payload.len());
-        for (idx, chunk) in payload.chunks(gso_size).enumerate() {
-            let seg_len = hdr_len + chunk.len();
-            let udp_len = (8 + chunk.len()) as u16;
-            let start = slab.len();
-            slab.put_slice(&pkt[..hdr_len]);
-            slab.put_slice(chunk);
-            let seg = &mut slab[start..start + seg_len];
-            seg[2..4].copy_from_slice(&(seg_len as u16).to_be_bytes());
-            seg[4..6].copy_from_slice(&base_ip_id.wrapping_add(idx as u16).to_be_bytes());
-            set_ipv4_checksum(seg, ihl);
-            seg[ihl + 4..ihl + 6].copy_from_slice(&udp_len.to_be_bytes());
-            seg[ihl + 6] = 0;
-            seg[ihl + 7] = 0;
-            let udp_csum = transport_checksum_ipv4(seg, ihl, IP_PROTO_UDP);
-            let udp_csum = if udp_csum == 0 { 0xffff } else { udp_csum };
-            seg[ihl + 6..ihl + 8].copy_from_slice(&udp_csum.to_be_bytes());
-        }
-        let frozen = slab.freeze();
-        let mut off = 0;
-        for chunk in payload.chunks(gso_size) {
-            let seg_len = hdr_len + chunk.len();
-            out.push(frozen.slice(off..off + seg_len));
-            off += seg_len;
-        }
-    }
+    offload::split_vnet_to_ip(frame, out);
 }
-/// Splits `pkt` into `[0xF1, id_hi, id_lo, idx, count] ++ chunk` fragments that
-/// each fit in `max_datagram_size`. All fragments share one allocation.
+
+/// Append a single allocation's worth of fragments, or leave `out` untouched.
+/// Packets exceeding the receiver's reassembly limit cannot be fragmented.
 pub fn fragment_packet(
     pkt: &[u8],
     max_datagram_size: usize,
     msg_id: u16,
     out: &mut Vec<Bytes>,
 ) -> Result<(), VpnError> {
-    if max_datagram_size <= FRAG_HDR_LEN {
-        return Err(VpnError::Packet(format!(
-            "max datagram size {max_datagram_size} too small to fragment"
-        )));
-    }
-    if pkt.is_empty() {
-        return Err(VpnError::Packet("cannot fragment empty packet".into()));
-    }
-    let max_payload = max_datagram_size - FRAG_HDR_LEN;
-    let frag_count = pkt.len().div_ceil(max_payload);
-    if frag_count > MAX_FRAGS {
-        return Err(VpnError::Packet(format!(
-            "packet of {} bytes needs {frag_count} fragments (max {MAX_FRAGS})",
-            pkt.len()
-        )));
-    }
-    if frag_count < 2 {
-        // The receiver only reassembles 2..=MAX_FRAGS; a fitting packet must
-        // travel unfragmented.
-        return Err(VpnError::Packet("packet fits in one datagram".into()));
-    }
-    let mut buf = BytesMut::with_capacity(pkt.len() + frag_count * FRAG_HDR_LEN);
-    let [id_hi, id_lo] = msg_id.to_be_bytes();
-    for (idx, chunk) in pkt.chunks(max_payload).enumerate() {
-        buf.put_slice(&[FRAG_MAGIC, id_hi, id_lo, idx as u8, frag_count as u8]);
-        buf.put_slice(chunk);
-    }
-    let all = buf.freeze();
-    let mut start = 0;
-    for chunk in pkt.chunks(max_payload) {
-        let end = start + FRAG_HDR_LEN + chunk.len();
-        out.push(all.slice(start..end));
-        start = end;
-    }
-    Ok(())
+    use fragment::FragmentError::*;
+    fragment::fragment_packet(pkt, max_datagram_size, msg_id, out).map_err(|error| {
+        VpnError::Packet(match error {
+            DatagramTooSmall => {
+                format!("max datagram size {max_datagram_size} too small to fragment")
+            }
+            Empty => "cannot fragment empty packet".into(),
+            PacketTooLarge => {
+                format!("packet exceeds {MAX_REASSEMBLED_PACKET_LEN}-byte reassembly limit")
+            }
+            TooMany(n) => format!(
+                "packet of {} bytes needs {n} fragments (max {MAX_FRAGS})",
+                pkt.len()
+            ),
+            Fits => "packet fits in one datagram".into(),
+        })
+    })
 }
 
-struct ReassemblyEntry {
-    created: Instant,
-    frag_count: u8,
-    received_mask: u8,
-    total_len: usize,
-    parts: [Bytes; MAX_FRAGS],
-}
-
-/// Per-connection fragment reassembly; owned by a single RX task (no locking).
+/// Per-connection fragment table. The first arrival establishes the clock origin.
 pub struct ReassemblyTable {
-    entries: FxHashMap<u16, ReassemblyEntry>,
+    table: fragment::ReassemblyTable<Bytes>,
+    epoch: Option<Instant>,
 }
 
 impl Default for ReassemblyTable {
@@ -454,109 +168,33 @@ impl Default for ReassemblyTable {
 impl ReassemblyTable {
     pub fn new() -> Self {
         Self {
-            entries: FxHashMap::with_capacity_and_hasher(REASSEMBLY_CAPACITY, Default::default()),
+            table: fragment::ReassemblyTable::new(),
+            epoch: None,
         }
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.table.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.table.is_empty()
     }
 
-    fn make_room(&mut self, now: Instant) {
-        if self.entries.len() < REASSEMBLY_CAPACITY {
-            return;
-        }
-        self.entries
-            .retain(|_, e| now.saturating_duration_since(e.created) <= REASSEMBLY_TTL);
-        if self.entries.len() >= REASSEMBLY_CAPACITY
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.created)
-                .map(|(k, _)| *k)
-        {
-            self.entries.remove(&oldest);
-        }
-    }
-
-    /// Feeds one fragment datagram. Returns the reassembled packet once every
-    /// fragment arrived. Malformed, duplicate or oversized input is dropped.
-    /// Fragment payloads are kept as zero-copy slices of `datagram`.
+    /// Returns the ordered payload once the last missing fragment arrives.
     pub fn insert(&mut self, datagram: &Bytes, now: Instant) -> Option<Bytes> {
-        if datagram.len() <= FRAG_HDR_LEN || datagram[0] != FRAG_MAGIC {
-            return None;
-        }
-        let msg_id = u16::from_be_bytes([datagram[1], datagram[2]]);
-        let frag_idx = datagram[3];
-        let frag_count = datagram[4];
-        if !(2..=MAX_FRAGS as u8).contains(&frag_count) || frag_idx >= frag_count {
-            return None;
-        }
-        let payload_len = datagram.len() - FRAG_HDR_LEN;
-        if payload_len > MAX_REASSEMBLED_PACKET_LEN {
-            return None;
-        }
-
-        let stale = self.entries.get(&msg_id).is_some_and(|e| {
-            now.saturating_duration_since(e.created) > REASSEMBLY_TTL || e.frag_count != frag_count
-        });
-        if stale {
-            self.entries.remove(&msg_id);
-        }
-        if !self.entries.contains_key(&msg_id) {
-            self.make_room(now);
-            self.entries.insert(
-                msg_id,
-                ReassemblyEntry {
-                    created: now,
-                    frag_count,
-                    received_mask: 0,
-                    total_len: 0,
-                    parts: Default::default(),
-                },
-            );
-        }
-        let entry = self.entries.get_mut(&msg_id)?;
-        let bit = 1u8 << frag_idx;
-        if entry.received_mask & bit != 0 {
-            return None;
-        }
-        if entry.total_len + payload_len > MAX_REASSEMBLED_PACKET_LEN {
-            self.entries.remove(&msg_id);
-            return None;
-        }
-        entry.received_mask |= bit;
-        entry.total_len += payload_len;
-        entry.parts[frag_idx as usize] = datagram.slice(FRAG_HDR_LEN..);
-
-        let full_mask = if frag_count as usize == 8 {
-            u8::MAX
-        } else {
-            (1u8 << frag_count) - 1
-        };
-        if entry.received_mask != full_mask {
-            return None;
-        }
-        let entry = self.entries.remove(&msg_id)?;
-        let mut out = BytesMut::with_capacity(entry.total_len);
-        for part in &entry.parts[..frag_count as usize] {
-            out.put_slice(part);
-        }
-        Some(out.freeze())
+        let age = now.saturating_duration_since(*self.epoch.get_or_insert(now));
+        self.table.insert(datagram, age.as_nanos())
     }
 }
 
-/// Builds a minimal IPv4/UDP packet (valid header checksum, zero UDP checksum).
-/// Used by tests and benchmarks.
+/// Build a test datagram. Returns an empty vector for an unrepresentable payload.
 pub fn build_ipv4_udp(src: Ipv4Addr, dst: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
     build_ipv4_udp_ports(src, dst, 4000, 4001, payload, false)
 }
 
-/// Builds an IPv4/UDP packet with explicit ports and optional RFC 768 UDP checksum.
+/// Build a UDP packet with optional RFC 768 checksum. Payloads larger than
+/// 65,507 bytes cannot fit in IPv4 and return an empty vector.
 pub fn build_ipv4_udp_ports(
     src: Ipv4Addr,
     dst: Ipv4Addr,
@@ -565,57 +203,24 @@ pub fn build_ipv4_udp_ports(
     payload: &[u8],
     with_udp_checksum: bool,
 ) -> Vec<u8> {
-    let total = 20 + 8 + payload.len();
-    let udp_len = (8 + payload.len()) as u16;
-    let mut p = Vec::with_capacity(total);
-    p.extend_from_slice(&[0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, IP_PROTO_UDP, 0, 0]);
-    p[2..4].copy_from_slice(&(total as u16).to_be_bytes());
-    p.extend_from_slice(&src.octets());
-    p.extend_from_slice(&dst.octets());
-    let mut sum: u32 = 0;
-    for w in p[..20].as_chunks::<2>().0 {
-        sum += u16::from_be_bytes(*w) as u32;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    p[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
-    p.extend_from_slice(&sport.to_be_bytes());
-    p.extend_from_slice(&dport.to_be_bytes());
-    p.extend_from_slice(&udp_len.to_be_bytes());
-    p.extend_from_slice(&[0, 0]);
-    p.extend_from_slice(payload);
-    if with_udp_checksum {
-        let csum = compute_udp_checksum(src, dst, &p[20..]);
-        p[26..28].copy_from_slice(&csum.to_be_bytes());
-    }
-    p
-}
-
-fn compute_udp_checksum(src: Ipv4Addr, dst: Ipv4Addr, udp_seg: &[u8]) -> u16 {
-    let mut sum: u32 = 0;
-    for ip in [src.octets(), dst.octets()] {
-        sum += u16::from_be_bytes([ip[0], ip[1]]) as u32;
-        sum += u16::from_be_bytes([ip[2], ip[3]]) as u32;
-    }
-    sum += u32::from(IP_PROTO_UDP);
-    sum += udp_seg.len() as u32;
-    let (chunks, rem) = udp_seg.as_chunks::<2>();
-    for w in chunks {
-        sum += u16::from_be_bytes(*w) as u32;
-    }
-    if let Some(&last) = rem.first() {
-        sum += u16::from_be_bytes([last, 0]) as u32;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    let res = !(sum as u16);
-    if res == 0 { 0xffff } else { res }
+    offload::build_ipv4_udp_ports(
+        src.octets(),
+        dst.octets(),
+        sport,
+        dport,
+        payload,
+        with_udp_checksum,
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::transport::checksum::{
+        fold_checksum, internet_checksum_sum, transport_checksum_ipv4,
+    };
+
+    const ALL_ROUTERS_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 2);
+    const IGMPV3_MULTICAST: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 22);
     use super::*;
 
     const A: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -645,6 +250,9 @@ mod tests {
 
     #[test]
     fn rejects_malformed_headers() {
+        for n in 0..IPV4_MIN_HEADER_LEN {
+            assert_eq!(ipv4_proto(&[0x45; IPV4_MIN_HEADER_LEN][..n]), None);
+        }
         let p = pkt(100);
         assert_eq!(parse_ipv4_addrs(&p[..19]), None);
         assert_eq!(parse_ipv4_addrs(&p[..50]), None, "total_len > len");
@@ -669,6 +277,31 @@ mod tests {
         let mut out = Vec::new();
         fragment_packet(p, max, id, &mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn eight_fragments_at_the_receiver_limit() {
+        let packet = pkt(MAX_REASSEMBLED_PACKET_LEN);
+        let mut wire = frags(&packet, 1157, 0xffff);
+        assert_eq!(wire.len(), 8);
+        let before = wire.clone();
+        assert!(fragment_packet(&pkt(MAX_REASSEMBLED_PACKET_LEN + 1), 1200, 1, &mut wire).is_err());
+        assert_eq!(wire, before);
+        let mut table = ReassemblyTable::new();
+        let now = Instant::now();
+        for part in wire[1..].iter().rev() {
+            assert!(table.insert(part, now).is_none());
+        }
+        let result = table.insert(&wire[0], now + REASSEMBLY_TTL);
+        assert_eq!(result.as_deref(), Some(packet.as_slice()));
+    }
+
+    #[test]
+    fn udp_payload_must_fit_the_length_field() {
+        let p = build_ipv4_udp_ports(A, B, 7, 9, &[1; 65507], true);
+        assert_eq!(p.len(), 65535);
+        assert_eq!(transport_checksum_ipv4(&p, 20, IP_PROTO_UDP), 0);
+        assert!(build_ipv4_udp(A, B, &[1; 65508]).is_empty());
     }
 
     #[test]
@@ -812,7 +445,7 @@ mod tests {
         let new_dst = Ipv4Addr::new(10, 100, 4, 12);
         for payload in [
             &b"[MOTD]Alice World[/MOTD][AD]41234[/AD]"[..], // even length
-            &b"[MOTD]Odd![/MOTD][AD]25565[/AD]"[..],       // odd length
+            &b"[MOTD]Odd![/MOTD][AD]25565[/AD]"[..],        // odd length
             &b""[..],
         ] {
             let orig =
@@ -881,9 +514,18 @@ mod tests {
         assert_eq!(segs[1][33], 0x10);
         assert_eq!(segs[2][33], 0x19);
         // Sequence numbers advance by 1200.
-        assert_eq!(u32::from_be_bytes(segs[0][24..28].try_into().unwrap()), 1000);
-        assert_eq!(u32::from_be_bytes(segs[1][24..28].try_into().unwrap()), 2200);
-        assert_eq!(u32::from_be_bytes(segs[2][24..28].try_into().unwrap()), 3400);
+        assert_eq!(
+            u32::from_be_bytes(segs[0][24..28].try_into().unwrap()),
+            1000
+        );
+        assert_eq!(
+            u32::from_be_bytes(segs[1][24..28].try_into().unwrap()),
+            2200
+        );
+        assert_eq!(
+            u32::from_be_bytes(segs[2][24..28].try_into().unwrap()),
+            3400
+        );
         // Valid IPv4 + TCP checksums on every segment.
         for s in &segs {
             assert_eq!(parse_ipv4_addrs(s), Some((src, dst)));

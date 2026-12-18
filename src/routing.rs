@@ -4,6 +4,14 @@
 //! `ArcSwapOption<ActiveConn>`; neither takes a lock. The registry's `RwLock`
 //! is a std lock that is never held across an `.await`.
 
+use arc_swap::{ArcSwap, ArcSwapOption, Guard};
+use ipnet::Ipv4Net;
+use iroh::{
+    EndpointAddr, EndpointId, RelayUrl, TransportAddr,
+    endpoint::{Connection, Side, VarInt},
+};
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
@@ -13,15 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use arc_swap::{ArcSwap, ArcSwapOption, Guard};
-use ipnet::Ipv4Net;
-use iroh::{
-    EndpointAddr, EndpointId, RelayUrl, TransportAddr,
-    endpoint::{Connection, Side, VarInt},
-};
-use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -29,9 +29,9 @@ use crate::{
     config::{PersistedPeer, is_assignable},
     firewall::PeerConntrack,
     protocol::PeerRecord,
+    transport::{lane, route, task},
+    tun::TunFrame,
 };
-/// Minimum spacing between dialer wakeups caused by outbound traffic.
-const DEMAND_INTERVAL_MS: u64 = 2_000;
 
 fn monotonic_ms() -> u64 {
     static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -95,7 +95,7 @@ impl PeerCounters {
 /// Parallel QUIC stream lanes for ordered high-throughput bulk (TCP) traffic.
 #[derive(Debug)]
 pub struct BulkTxPool {
-    pub lanes: Vec<tokio::sync::mpsc::Sender<(u64, crate::tun::TunFrame)>>,
+    pub lanes: Vec<mpsc::Sender<(u64, TunFrame)>>,
     pub next_seq: AtomicU64,
     pub vnet_hdr: bool,
     pub broken: AtomicBool,
@@ -105,7 +105,7 @@ pub struct BulkTxPool {
 impl BulkTxPool {
     #[inline]
     pub fn is_usable(&self) -> bool {
-        !self.lanes.is_empty() && !self.broken.load(Relaxed)
+        lane::usable(self.lanes.len(), self.broken.load(Relaxed))
     }
 
     pub fn mark_broken(&self) {
@@ -117,56 +117,69 @@ impl BulkTxPool {
     /// Non-blocking enqueue onto the lane with the most free queue space.
     /// `next_seq` is only incremented when a slot is guaranteed available.
     #[inline]
-    pub fn try_enqueue(&self, frame: crate::tun::TunFrame) -> Result<(), crate::tun::TunFrame> {
-        let Some(best) = self.lanes.iter().max_by_key(|tx| tx.capacity()) else {
-            return Err(frame);
-        };
-        if best.capacity() == 0 {
-            return Err(frame);
-        }
-        let seq = self.next_seq.fetch_add(1, Relaxed);
-        match best.try_send((seq, frame)) {
-            Ok(()) => Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Closed((_, f))) => {
-                self.mark_broken();
-                Err(f)
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Full((_, f))) => {
-                // Single-producer invariant guarantees capacity > 0 never returns Full;
-                // if ever hit, tear down pool so sequence numbers never gap.
-                self.mark_broken();
-                Err(f)
-            }
+    pub fn try_enqueue(&self, frame: TunFrame) -> Result<(), TunFrame> {
+        lane::try_enqueue(&mut LanePool(self), frame)
+    }
+
+    /// The frame is returned unchanged on error. A broken pool permits
+    /// datagram fallback, while a timeout drops the frame without a gap.
+    pub async fn enqueue_wait(
+        &self,
+        frame: TunFrame,
+        timeout: Duration,
+    ) -> Result<(), (TunFrame, bool)> {
+        let wait = |index: usize| reserve_lane(&self.lanes[index], timeout);
+        lane::enqueue_wait(&mut LanePool(self), frame, wait).await
+    }
+}
+
+async fn reserve_lane(
+    lane: &mpsc::Sender<(u64, TunFrame)>,
+    timeout: Duration,
+) -> lane::Reserve<mpsc::Permit<'_, (u64, TunFrame)>> {
+    match tokio::time::timeout(timeout, lane.reserve()).await {
+        Ok(Ok(permit)) => lane::Reserve::Ready(permit),
+        Ok(Err(_)) => lane::Reserve::Closed,
+        Err(_) => lane::Reserve::Full,
+    }
+}
+
+struct LanePool<'a>(&'a BulkTxPool);
+
+impl<'a> lane::Pool<TunFrame> for LanePool<'a> {
+    type Permit = mpsc::Permit<'a, (u64, TunFrame)>;
+
+    fn len(&self) -> usize {
+        self.0.lanes.len()
+    }
+
+    fn broken(&self) -> bool {
+        self.0.broken.load(Relaxed)
+    }
+
+    fn mark_broken(&self) {
+        self.0.mark_broken();
+    }
+
+    fn head(&self) -> u64 {
+        self.0.next_seq.load(Relaxed)
+    }
+
+    fn capacity(&mut self, index: usize) -> usize {
+        self.0.lanes[index].capacity()
+    }
+
+    fn reserve(&self, index: usize) -> lane::Reserve<Self::Permit> {
+        match self.0.lanes[index].try_reserve() {
+            Ok(permit) => lane::Reserve::Ready(permit),
+            Err(mpsc::error::TrySendError::Full(_)) => lane::Reserve::Full,
+            Err(mpsc::error::TrySendError::Closed(_)) => lane::Reserve::Closed,
         }
     }
 
-    /// Enqueues `frame`, waiting up to `timeout` if all lane queues are currently full.
-    /// Returns `Err((frame, broken))` if the pool broke or timed out without incrementing `next_seq`.
-    pub async fn enqueue_wait(
-        &self,
-        frame: crate::tun::TunFrame,
-        timeout: Duration,
-    ) -> Result<(), (crate::tun::TunFrame, bool)> {
-        let frame = match self.try_enqueue(frame) {
-            Ok(()) => return Ok(()),
-            Err(f) => f,
-        };
-        if !self.is_usable() {
-            return Err((frame, true));
-        }
-        let idx = (self.next_seq.load(Relaxed) as usize) % self.lanes.len();
-        match tokio::time::timeout(timeout, self.lanes[idx].reserve()).await {
-            Ok(Ok(permit)) => {
-                let seq = self.next_seq.fetch_add(1, Relaxed);
-                permit.send((seq, frame));
-                Ok(())
-            }
-            Ok(Err(_)) => {
-                self.mark_broken();
-                Err((frame, true))
-            }
-            Err(_) => Err((frame, false)),
-        }
+    fn commit(&mut self, permit: Self::Permit, frame: TunFrame) {
+        let seq = self.0.next_seq.fetch_add(1, Relaxed);
+        permit.send((seq, frame));
     }
 }
 
@@ -224,7 +237,7 @@ impl ActiveConn {
         let mut c = self.server_lanes.lock().unwrap_or_else(|e| e.into_inner());
         c.expected = expected;
         c.vnet_hdr = vnet_hdr;
-        if !c.published && expected > 0 && c.lanes.len() >= expected {
+        if lane::publish(c.published, c.lanes.len(), expected, false) {
             c.published = true;
             let lanes = std::mem::take(&mut c.lanes);
             drop(c);
@@ -243,7 +256,7 @@ impl ActiveConn {
             return false;
         }
         c.lanes.push(tx);
-        if c.expected > 0 && c.lanes.len() >= c.expected {
+        if lane::publish(c.published, c.lanes.len(), c.expected, false) {
             c.published = true;
             let vnet_hdr = c.vnet_hdr;
             let lanes = std::mem::take(&mut c.lanes);
@@ -256,7 +269,7 @@ impl ActiveConn {
 
     pub fn flush_server_bulk(&self) -> bool {
         let mut c = self.server_lanes.lock().unwrap_or_else(|e| e.into_inner());
-        if c.published || c.lanes.is_empty() {
+        if !lane::publish(c.published, c.lanes.len(), c.expected, true) {
             return false;
         }
         c.published = true;
@@ -321,12 +334,12 @@ impl PeerHandle {
     }
 
     /// Outbound traffic for a disconnected peer: wake the dialer, at most once
-    /// every [`DEMAND_INTERVAL_MS`].
+    /// every two seconds.
     pub fn signal_demand(&self) {
         let unparked = self.idle_parked.swap(false, Relaxed);
         let now = monotonic_ms();
         let last = self.last_demand_ms.load(Relaxed);
-        if !unparked && now.saturating_sub(last) < DEMAND_INTERVAL_MS && last != 0 {
+        if !task::wake(unparked, now, last) {
             return;
         }
         if unparked
@@ -359,7 +372,7 @@ impl PeerHandle {
     #[inline]
     pub fn touch_traffic(&self) {
         let now = monotonic_ms();
-        if now.saturating_sub(self.last_traffic_ms.load(Relaxed)) >= 1_000 {
+        if task::refresh_clock(now, self.last_traffic_ms.load(Relaxed)) {
             self.last_traffic_ms.store(now, Relaxed);
         }
     }
@@ -373,6 +386,21 @@ impl PeerHandle {
     /// Milliseconds since the last data-plane traffic (1 s resolution).
     pub fn idle_ms(&self) -> u64 {
         monotonic_ms().saturating_sub(self.last_traffic_ms.load(Relaxed))
+    }
+}
+
+impl From<Ipv4Net> for route::Subnet {
+    fn from(net: Ipv4Net) -> Self {
+        Self {
+            first: net.network().into(),
+            last: net.broadcast().into(),
+        }
+    }
+}
+
+impl route::Peer for Arc<PeerHandle> {
+    fn endpoint(&self) -> &[u8; 32] {
+        self.endpoint_id.as_bytes()
     }
 }
 
@@ -390,9 +418,9 @@ pub enum RouteTarget<'a> {
 pub struct RouteSnapshot {
     by_ip: FxHashMap<u32, Arc<PeerHandle>>,
     peers: Vec<Arc<PeerHandle>>,
-    local_subnet: Ipv4Net,
+    local_subnet: route::Subnet,
     /// Remote federated subnets and the hub that routes them, sorted.
-    remote_subnets: Vec<(Ipv4Net, Arc<PeerHandle>)>,
+    remote_subnets: Vec<(route::Subnet, Arc<PeerHandle>)>,
     /// Hub that forwards between spokes of the local subnet (spoke role).
     hub_fallback: Option<Arc<PeerHandle>>,
 }
@@ -409,28 +437,32 @@ impl RouteSnapshot {
     /// `dst`, then the spoke-forwarding hub for other addresses of the local subnet.
     #[inline]
     pub fn lookup_target(&self, dst: Ipv4Addr) -> Option<RouteTarget<'_>> {
-        if let Some(p) = self.by_ip.get(&u32::from(dst)) {
-            return Some(RouteTarget::Direct(p));
-        }
-        if let Some((_, p)) = self.remote_subnets.iter().find(|(net, _)| net.contains(&dst)) {
-            return Some(RouteTarget::ViaHub(p));
-        }
-        self.hub_fallback
-            .as_ref()
-            .filter(|_| self.local_subnet.contains(&dst))
-            .map(RouteTarget::ViaHub)
+        self.target(dst.into()).map(|t| match t {
+            route::Target::Direct(p) => RouteTarget::Direct(p),
+            route::Target::ViaHub(p) => RouteTarget::ViaHub(p),
+        })
     }
 
-    /// `true` if `hub_id` may legitimately relay packets sourced from `src`.
+    #[inline]
+    pub(crate) fn target(&self, dst: u32) -> Option<route::Target<'_, Arc<PeerHandle>>> {
+        route::lookup_target(
+            dst,
+            self.by_ip.get(&dst),
+            &self.remote_subnets,
+            self.local_subnet,
+            self.hub_fallback.as_ref(),
+        )
+    }
+
+    /// Is this hub authorized to relay traffic for `src`?
     pub fn is_valid_hub_routed_src(&self, src: Ipv4Addr, hub_id: &EndpointId) -> bool {
-        self.remote_subnets
-            .iter()
-            .any(|(net, h)| h.endpoint_id == *hub_id && net.contains(&src))
-            || (self
-                .hub_fallback
-                .as_ref()
-                .is_some_and(|h| h.endpoint_id == *hub_id)
-                && self.local_subnet.contains(&src))
+        route::valid_hub_source(
+            src.into(),
+            hub_id.as_bytes(),
+            &self.remote_subnets,
+            self.local_subnet,
+            self.hub_fallback.as_ref(),
+        )
     }
 
     /// All peers with an assigned virtual IP (used for LAN broadcast/multicast fan-out).
@@ -707,8 +739,11 @@ impl PeerRegistry {
         self.routes.store(Arc::new(RouteSnapshot {
             by_ip,
             peers,
-            local_subnet: self.subnet,
-            remote_subnets,
+            local_subnet: self.subnet.into(),
+            remote_subnets: remote_subnets
+                .into_iter()
+                .map(|(net, peer)| (net.into(), peer))
+                .collect(),
             hub_fallback,
         }));
     }
@@ -1317,6 +1352,36 @@ mod tests {
         assert!(routes.lookup(Ipv4Addr::new(10, 0, 0, 6)).is_some());
         assert!(reg.take_dirty());
         assert!(!reg.take_dirty());
+    }
+
+    #[tokio::test]
+    async fn reservations_never_spend_a_sequence_on_timeout_or_close() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let pool = BulkTxPool {
+            lanes: vec![tx],
+            next_seq: AtomicU64::new(u64::MAX),
+            vnet_hdr: false,
+            broken: AtomicBool::new(false),
+            cancel: CancellationToken::new(),
+        };
+        let frame = || TunFrame::Ip(bytes::Bytes::from_static(b"packet"));
+        pool.try_enqueue(frame()).unwrap();
+        let (returned, broken) = pool
+            .enqueue_wait(frame(), Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(!broken);
+        assert_eq!(returned.ip_slice(), b"packet");
+        assert_eq!(rx.recv().await.unwrap().0, u64::MAX);
+        pool.try_enqueue(returned).unwrap();
+        assert_eq!(rx.recv().await.unwrap().0, 0);
+        drop(rx);
+        let (_, broken) = pool
+            .enqueue_wait(frame(), Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(broken);
+        assert_eq!(pool.next_seq.load(Relaxed), 1);
     }
 
     #[test]

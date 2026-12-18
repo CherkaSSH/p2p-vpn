@@ -22,18 +22,27 @@ use bytes::Bytes;
 use ipnet::Ipv4Net;
 use iroh::{
     EndpointAddr, EndpointId, RelayUrl, TransportAddr,
-    endpoint::{Connection, RecvStream, SendDatagramError, SendStream},
+    endpoint::{Connection, RecvStream, SendStream},
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+use crate::transport::flow::{TCP_FLAG_ACK, TCP_FLAG_FIN, TCP_FLAG_RST, TCP_FLAG_SYN};
+pub use crate::transport::{
+    flow::{PipeFlowKey, TcpFlowFlags, parse_pipe_flow},
+    track::TCP_CLOSING_GRACE_MS,
+};
 use crate::{
     VpnError,
     config::{MAX_PREFIX, MIN_PREFIX, is_assignable},
-    firewall::{L4Packet, PeerConntrack, parse_ipv4_l4},
-    packet::{fragment_packet, parse_ipv4_addrs},
+    firewall::PeerConntrack,
+    transport::{
+        route,
+        track::{self, PipeEntry, STATE_CLOSED, STATE_DRAINING, STATE_MERGED},
+    },
 };
 
 pub const FEDERATION_ALPN: &[u8] = b"p2p-vpn/fed/1";
@@ -43,24 +52,9 @@ pub const FED_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_PENDING_MERGES: usize = 16;
 pub const DEFAULT_DRAIN_IDLE_SECS: u64 = 15;
 pub const DEFAULT_DRAIN_MAX_SECS: u64 = 300;
-/// Grace period after a FIN/RST during which the closing handshake may finish.
-pub const TCP_CLOSING_GRACE_MS: u64 = 1_500;
-const MAX_PIPE_FLOWS: usize = 16_384;
 const MAX_FED_FRAME_LEN: usize = 64 * 1024;
-const DEFAULT_MAX_DATAGRAM: usize = 1200;
-/// Flows idle longer than this are evicted when the table is full.
-const FULL_TABLE_IDLE_MS: u64 = 120_000;
 /// Upper bound on accepted hub token length.
 const MAX_HUB_TOKEN_LEN: usize = 64 * 1024;
-
-const TCP_FLAG_FIN: u8 = 0x01;
-const TCP_FLAG_SYN: u8 = 0x02;
-const TCP_FLAG_RST: u8 = 0x04;
-const TCP_FLAG_ACK: u8 = 0x10;
-
-const STATE_MERGED: u8 = 0;
-const STATE_DRAINING: u8 = 1;
-const STATE_CLOSED: u8 = 2;
 
 fn monotonic_ms() -> u64 {
     static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -307,105 +301,10 @@ pub struct FederationStatus {
 // Bidirectional pipe conntrack
 // ---------------------------------------------------------------------------
 
-/// Direction-independent flow key: both directions of a flow hash identically.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PipeFlowKey {
-    lo_ip: u32,
-    lo_port: u16,
-    hi_ip: u32,
-    hi_port: u16,
-    proto: u8,
-}
-
-/// TCP flag summary relevant to drain decisions (all `false` for non-TCP).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TcpFlowFlags {
-    /// SYN without ACK: a brand-new connection attempt.
-    pub is_bare_syn: bool,
-    /// FIN or RST: the connection is closing.
-    pub is_closing: bool,
-}
-
-#[inline]
-fn ordered(a: (u32, u16), b: (u32, u16)) -> ((u32, u16), (u32, u16)) {
-    if a <= b { (a, b) } else { (b, a) }
-}
-
-/// Parses the canonical bidirectional flow key of an IPv4 packet.
-#[inline]
-pub fn parse_pipe_flow(pkt: &[u8]) -> Option<(PipeFlowKey, TcpFlowFlags)> {
-    let (src, dst) = parse_ipv4_addrs(pkt)?;
-    let (src, dst) = (u32::from(src), u32::from(dst));
-    let mut flags = TcpFlowFlags::default();
-    let (proto, a, b) = match parse_ipv4_l4(pkt)? {
-        L4Packet::Tcp {
-            src_port,
-            dst_port,
-            flags: f,
-        } => {
-            flags.is_bare_syn = (f & TCP_FLAG_SYN) != 0 && (f & TCP_FLAG_ACK) == 0;
-            flags.is_closing = (f & (TCP_FLAG_FIN | TCP_FLAG_RST)) != 0;
-            (
-                crate::packet::IP_PROTO_TCP,
-                (src, src_port),
-                (dst, dst_port),
-            )
-        }
-        L4Packet::Udp { src_port, dst_port } => (
-            crate::packet::IP_PROTO_UDP,
-            (src, src_port),
-            (dst, dst_port),
-        ),
-        L4Packet::Icmp {
-            icmp_type: _,
-            echo_id,
-        } => {
-            let (lo, hi) = if src <= dst { (src, dst) } else { (dst, src) };
-            let key = PipeFlowKey {
-                lo_ip: lo,
-                lo_port: echo_id,
-                hi_ip: hi,
-                hi_port: 0,
-                proto: crate::firewall::IP_PROTO_ICMP,
-            };
-            return Some((key, flags));
-        }
-        L4Packet::Other(proto) => (proto, (src, 0), (dst, 0)),
-        L4Packet::NonInitialFragment => return None,
-    };
-    let ((lo_ip, lo_port), (hi_ip, hi_port)) = ordered(a, b);
-    Some((
-        PipeFlowKey {
-            lo_ip,
-            lo_port,
-            hi_ip,
-            hi_port,
-            proto,
-        },
-        flags,
-    ))
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PipeFlowEntry {
-    last_seen_ms: u64,
-    closing_at_ms: Option<u64>,
-}
-
-impl PipeFlowEntry {
-    #[inline]
-    fn expired(&self, now: u64, idle_ms: u64) -> bool {
-        now.saturating_sub(self.last_seen_ms) > idle_ms
-            || self
-                .closing_at_ms
-                .is_some_and(|c| now.saturating_sub(c) > TCP_CLOSING_GRACE_MS)
-    }
-}
-
-/// Flows seen on a merged pipe; while draining only these may continue.
+/// Flows seen on a merged pipe. Each transition runs under one lock.
 #[derive(Debug, Default)]
 pub struct PipeConntrack {
-    flows: Mutex<FxHashMap<PipeFlowKey, PipeFlowEntry>>,
+    flows: Mutex<FxHashMap<PipeFlowKey, PipeEntry>>,
 }
 
 impl PipeConntrack {
@@ -413,75 +312,36 @@ impl PipeConntrack {
         Self::default()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, FxHashMap<PipeFlowKey, PipeFlowEntry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, FxHashMap<PipeFlowKey, PipeEntry>> {
         self.flows.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Records a packet crossing a merged pipe (either direction).
     pub fn record_merged(&self, pkt: &[u8]) {
         self.record_merged_at(pkt, monotonic_ms());
     }
 
     fn record_merged_at(&self, pkt: &[u8], now: u64) {
-        let Some((key, flags)) = parse_pipe_flow(pkt) else {
-            return;
-        };
-        let mut map = self.lock();
-        if map.len() >= MAX_PIPE_FLOWS && !map.contains_key(&key) {
-            map.retain(|_, e| now.saturating_sub(e.last_seen_ms) <= FULL_TABLE_IDLE_MS);
-            if map.len() >= MAX_PIPE_FLOWS {
-                return;
-            }
-        }
-        let e = map.entry(key).or_insert(PipeFlowEntry {
-            last_seen_ms: now,
-            closing_at_ms: None,
-        });
-        e.last_seen_ms = now;
-        if flags.is_bare_syn {
-            e.closing_at_ms = None;
-        } else if flags.is_closing {
-            e.closing_at_ms.get_or_insert(now);
+        if let Some((key, flags)) = parse_pipe_flow(pkt) {
+            track::record_merged(&mut *self.lock(), key, flags, now);
         }
     }
 
-    /// While draining: `true` if `pkt` belongs to a flow established before the
-    /// drain started that is neither idle for `idle_ms` nor past its close grace.
     pub fn check_draining(&self, pkt: &[u8], idle_ms: u64) -> bool {
         self.check_draining_at(pkt, idle_ms, monotonic_ms())
     }
 
     fn check_draining_at(&self, pkt: &[u8], idle_ms: u64, now: u64) -> bool {
-        let Some((key, flags)) = parse_pipe_flow(pkt) else {
-            return false;
-        };
-        if flags.is_bare_syn {
-            return false;
-        }
-        let mut map = self.lock();
-        let Some(e) = map.get_mut(&key) else {
-            return false;
-        };
-        if e.expired(now, idle_ms) {
-            map.remove(&key);
-            return false;
-        }
-        e.last_seen_ms = now;
-        if flags.is_closing {
-            e.closing_at_ms.get_or_insert(now);
-        }
-        true
+        parse_pipe_flow(pkt).is_some_and(|(key, flags)| {
+            track::check_draining(&mut *self.lock(), key, flags, now, idle_ms)
+        })
     }
 
-    /// Drops idle/closed flows; returns how many remain.
     pub fn prune(&self, idle_ms: u64) -> usize {
         self.prune_at(idle_ms, monotonic_ms())
     }
 
     fn prune_at(&self, idle_ms: u64, now: u64) -> usize {
-        let mut map = self.lock();
-        map.retain(|_, e| !e.expired(now, idle_ms));
-        map.len()
+        track::prune(&mut *self.lock(), now, idle_ms)
     }
 
     pub fn len(&self) -> usize {
@@ -626,23 +486,28 @@ impl PipeHandle {
     /// non-expired flows, within `drain_max_ms`. Closed: never.
     #[inline]
     pub fn admit_packet(&self, pkt: &[u8]) -> bool {
-        match self.state.load(Relaxed) {
-            STATE_MERGED => {
-                self.conntrack.record_merged(pkt);
-                true
-            }
-            STATE_DRAINING => {
-                let within_max = self
-                    .drain_elapsed_ms()
-                    .is_some_and(|e| e <= self.drain_max_ms);
-                let ok = within_max && self.conntrack.check_draining(pkt, self.drain_idle_ms);
-                if !ok {
-                    self.counters.drain_dropped.fetch_add(1, Relaxed);
-                }
-                ok
-            }
-            _ => false,
+        let mut flows = self.conntrack.lock();
+        let state = self.state.load(Relaxed);
+        let now = monotonic_ms();
+        let started = self.drain_started_ms.load(Relaxed);
+        let elapsed = if started == 0 {
+            0
+        } else {
+            now.saturating_sub(started)
+        };
+        let ok = track::admit_packet(
+            &mut *flows,
+            state,
+            elapsed,
+            self.drain_max_ms,
+            self.drain_idle_ms,
+            now,
+            pkt,
+        );
+        if state == STATE_DRAINING && !ok {
+            self.counters.drain_dropped.fetch_add(1, Relaxed);
         }
+        ok
     }
 
     #[inline]
@@ -653,38 +518,22 @@ impl PipeHandle {
     /// Sends one IPv4 packet over the pipe, fragmenting when it exceeds the
     /// current max datagram size. Returns `false` (counted as dropped) on failure.
     pub fn send_packet(&self, pkt: &Bytes, max_dgram_override: Option<usize>) -> bool {
+        let report = crate::datapath::send_packets(
+            &self.conn,
+            std::slice::from_ref(pkt),
+            max_dgram_override,
+            &mut Vec::new(),
+            || self.next_frag_id(),
+        );
         let c = &self.counters;
-        let mut frags = Vec::new();
-        for _ in 0..2 {
-            let max = self
-                .conn
-                .max_datagram_size()
-                .unwrap_or(DEFAULT_MAX_DATAGRAM);
-            let max = max_dgram_override.map_or(max, |o| o.min(max));
-            let single;
-            let datagrams: &[Bytes] = if pkt.len() <= max {
-                single = [pkt.clone()];
-                &single
-            } else {
-                frags.clear();
-                if fragment_packet(pkt, max, self.next_frag_id(), &mut frags).is_err() {
-                    break;
-                }
-                &frags
-            };
-            match send_all(&self.conn, datagrams) {
-                Ok(()) => {
-                    c.tx_packets.fetch_add(1, Relaxed);
-                    c.tx_bytes.fetch_add(pkt.len() as u64, Relaxed);
-                    return true;
-                }
-                // PMTU shrank between the size check and the send: retry once.
-                Err(SendDatagramError::TooLarge) => continue,
-                Err(_) => break,
-            }
+        if report.stats.packets == 1 {
+            c.tx_packets.fetch_add(1, Relaxed);
+            c.tx_bytes.fetch_add(report.stats.bytes, Relaxed);
+            true
+        } else {
+            c.tx_dropped.fetch_add(1, Relaxed);
+            false
         }
-        c.tx_dropped.fetch_add(1, Relaxed);
-        false
     }
 
     pub fn status(&self) -> PipeStatus {
@@ -727,15 +576,14 @@ impl PipeHandle {
     }
 }
 
-fn send_all(conn: &Connection, datagrams: &[Bytes]) -> Result<(), SendDatagramError> {
-    let mut off = 0;
-    while off < datagrams.len() {
-        match conn.send_many_datagrams(&datagrams[off..])? {
-            0 => return Err(SendDatagramError::TooLarge),
-            n => off += n,
-        }
+impl route::Pipe for Arc<PipeHandle> {
+    fn subnet(&self) -> route::Subnet {
+        self.remote_subnet.into()
     }
-    Ok(())
+
+    fn available(&self) -> bool {
+        !self.is_closed()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -752,9 +600,7 @@ impl FederationSnapshot {
     /// Pipe whose remote subnet contains `dst` (closed pipes are skipped).
     #[inline]
     pub fn lookup(&self, dst: Ipv4Addr) -> Option<&Arc<PipeHandle>> {
-        self.pipes
-            .iter()
-            .find(|p| !p.is_closed() && p.remote_subnet.contains(&dst))
+        route::lookup_pipe(&self.pipes, dst.into())
     }
 
     pub fn subnets(&self) -> Vec<Ipv4Net> {

@@ -8,7 +8,7 @@
 //! - [`protocol`]: control-stream wire protocol and TLS-bound PSK authentication.
 //! - [`routing`]: lock-free routing snapshot and control-plane peer registry.
 //! - [`tun`]: TUN device abstraction (real device and in-memory channel device).
-//! - [`datapath`]: batched packet forwarding tasks.
+//! - [`datapath`]: I/O adapters for the verified transport tasks.
 //! - [`mesh`]: iroh endpoint orchestration, PEX, mDNS and reconnect supervision.
 //! - [`federation`]: Hub-to-Hub federation tokens, pipes and drain conntrack.
 //! - [`ipc`]: local control socket used by the CLI.
@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod routing;
 #[cfg(not(target_os = "android"))]
 pub mod service;
+mod transport;
 pub mod tun;
 pub use error::VpnError;
 

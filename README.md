@@ -173,3 +173,18 @@ Pass `--json` to any CLI command for machine-readable output, and `--profile <na
 ```sh
 cargo test --locked
 ```
+
+### Verify the data plane
+
+On x86-64 Linux, install the verifier's Rust toolchain and run:
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal
+bash .github/scripts/verify-transport.sh
+```
+
+The script verifies the SHA-256 of [Verus 0.2026.12.13.c2ee748](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.13.c2ee748) before running it. On other platforms set `VERUS` to that release's executable. Normal Cargo builds compile the same `src/transport` functions with the specifications and proofs erased. CI requires the entire transport crate to pass `--no-cheating` before publishing a release.
+
+The contracts cover IPv4 and VNET validation, checksums and segmentation, datagram fragmentation and reassembly, partial sends, lane framing and reordering, TUN batching, routing, firewall rules and federation drain decisions. For example, the fragment round trip covers any order with duplicates through the first complete set, within the timeout and without competing reuse of the message ID.
+
+These are safety and functional guarantees under the contracts in the code. The verifier does not check the concrete adapters for `bytes`, maps, clocks, atomics, queues, Tokio, iroh or the OS. It relies on the authenticated peer and route configuration supplied by the control plane. It does not prove cryptography, eventual delivery, progress under cancellation, or freedom from resource exhaustion.

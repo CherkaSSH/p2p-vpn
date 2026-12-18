@@ -81,17 +81,11 @@ pub fn compute_auth_mac(
     sender: &EndpointId,
     receiver: &EndpointId,
 ) -> [u8; 32] {
-    let mut msg = [0u8; 96];
-    msg[..32].copy_from_slice(ekm);
-    msg[32..64].copy_from_slice(sender.as_bytes());
-    msg[64..].copy_from_slice(receiver.as_bytes());
+    let msg = crate::transport::lane::auth_input(ekm, sender.as_bytes(), receiver.as_bytes());
     *blake3::keyed_hash(network_secret, &msg).as_bytes()
 }
 
-/// Fixed byte length of the authentication header at the start of every bulk lane stream:
-/// `[auth_mac: 32][lane_idx: 1][flags: 1]`.
-pub const LANE_HELLO_LEN: usize = 34;
-pub const LANE_FLAG_VNET_HDR: u8 = 1;
+pub use crate::transport::lane::{LANE_FLAG_VNET_HDR, LANE_HELLO_LEN};
 
 /// MAC binding a bulk data lane to both its own TLS session (`lane_ekm`) and
 /// the authenticated primary control session (`primary_ekm`).
@@ -102,11 +96,12 @@ pub fn compute_lane_auth_mac(
     sender: &EndpointId,
     receiver: &EndpointId,
 ) -> [u8; 32] {
-    let mut msg = [0u8; 128];
-    msg[..32].copy_from_slice(lane_ekm);
-    msg[32..64].copy_from_slice(primary_ekm);
-    msg[64..96].copy_from_slice(sender.as_bytes());
-    msg[96..].copy_from_slice(receiver.as_bytes());
+    let msg = crate::transport::lane::lane_auth_input(
+        lane_ekm,
+        primary_ekm,
+        sender.as_bytes(),
+        receiver.as_bytes(),
+    );
     *blake3::keyed_hash(network_secret, &msg).as_bytes()
 }
 

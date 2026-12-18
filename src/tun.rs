@@ -13,36 +13,15 @@ use tokio::sync::mpsc;
 #[cfg(not(target_os = "android"))]
 use tracing::info;
 
+use crate::transport::{
+    device::{self, SLAB_CAPACITY},
+    frame::Frame,
+};
 #[cfg(not(target_os = "android"))]
 use crate::{VpnError, config::InterfaceConfig};
-use crate::datapath::{BATCH_SIZE, SLAB_CAPACITY};
 
-/// One frame exchanged with the TUN device.
-#[derive(Clone, Debug)]
-pub enum TunFrame {
-    /// Plain L3 IPv4 packet (no `virtio_net_hdr` prefix).
-    Ip(Bytes),
-    /// Linux `IFF_VNET_HDR` frame: 10-byte `virtio_net_hdr` followed by an IPv4
-    /// packet (possibly a TCP/UDP GSO super-packet).
-    Vnet(Bytes),
-}
-
-impl TunFrame {
-    /// Underlying IPv4 bytes (strips the 10-byte `virtio_net_hdr` if present).
-    #[inline]
-    pub fn ip_slice(&self) -> &[u8] {
-        match self {
-            Self::Ip(b) => b,
-            Self::Vnet(b) => b.get(crate::packet::VNET_HDR_LEN..).unwrap_or(&[]),
-        }
-    }
-
-    /// Byte length of the IPv4 payload (excluding `virtio_net_hdr`).
-    #[inline]
-    pub fn ip_len(&self) -> usize {
-        self.ip_slice().len()
-    }
-}
+/// Plain IPv4 or a Linux virtio header followed by an IPv4 packet.
+pub type TunFrame = Frame<Bytes>;
 
 /// Source of outbound IP packets (what the OS sends into the tunnel).
 pub trait TunReader: Send + 'static {
@@ -73,13 +52,13 @@ pub trait TunWriter: Send + 'static {
 /// A fresh slab is started when the current one is exhausted (earlier
 /// slices keep the old allocation alive until they are dropped).
 #[inline]
-fn slice_from_slab(slab: &mut BytesMut, pkt: &[u8]) -> Bytes {
-    if slab.capacity() - slab.len() < pkt.len() {
-        *slab = BytesMut::with_capacity(SLAB_CAPACITY.max(pkt.len()));
+fn slice_from_slab(slab: &mut BytesMut, buf: &[u8], n: usize) -> io::Result<Bytes> {
+    if slab.capacity() - slab.len() < n {
+        *slab = BytesMut::with_capacity(SLAB_CAPACITY.max(buf.len()));
     }
-    slab.extend_from_slice(pkt);
-    slab.split().freeze()
+    device::read_prefix(slab, buf, n).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
+
 /// Facts about a created TUN device.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TunInfo {
@@ -493,8 +472,24 @@ fn resolve_wintun_dll() -> Option<std::path::PathBuf> {
     }
     None
 }
-/// Cap batch byte volume so large 64 KiB GSO frames flush promptly.
-const MAX_BATCH_BYTES: usize = 512 * 1024;
+
+struct DeviceSource<'a> {
+    reader: &'a mut RealTunReader,
+    slab: &'a mut BytesMut,
+}
+
+impl device::Source<Bytes> for DeviceSource<'_> {
+    fn try_read(&mut self) -> Option<Bytes> {
+        match self.reader.dev.try_recv(&mut self.reader.buf) {
+            Ok(n) => slice_from_slab(self.slab, &self.reader.buf, n).ok(),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+            Err(e) => {
+                tracing::debug!("tun drain error: {e}");
+                None
+            }
+        }
+    }
+}
 
 impl TunReader for RealTunReader {
     fn supports_vnet(&self) -> bool {
@@ -513,30 +508,15 @@ impl TunReader for RealTunReader {
         out: &mut Vec<TunFrame>,
         slab: &mut BytesMut,
     ) -> io::Result<usize> {
-        #[cfg(target_os = "linux")]
-        let vnet = self.vnet_hdr;
-        #[cfg(not(target_os = "linux"))]
-        let vnet = false;
-        let wrap = |b: Bytes| if vnet { TunFrame::Vnet(b) } else { TunFrame::Ip(b) };
-
-        let start = out.len();
+        let vnet = self.supports_vnet();
         let n = self.dev.recv(&mut self.buf).await?;
-        let mut bytes = n;
-        out.push(wrap(slice_from_slab(slab, &self.buf[..n])));
-        while out.len() - start < BATCH_SIZE && bytes < MAX_BATCH_BYTES {
-            match self.dev.try_recv(&mut self.buf) {
-                Ok(n) => {
-                    bytes += n;
-                    out.push(wrap(slice_from_slab(slab, &self.buf[..n])));
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => {
-                    tracing::debug!("tun drain error: {e}");
-                    break;
-                }
-            }
-        }
-        Ok(out.len() - start)
+        let first = slice_from_slab(slab, &self.buf, n)?;
+        Ok(device::recv_batch(
+            first,
+            &mut DeviceSource { reader: self, slab },
+            out,
+            vnet,
+        ))
     }
 }
 
@@ -551,9 +531,9 @@ impl RealTunWriter {
             tx.scratch.resize_with(pkts.len(), Vec::new);
         }
         for (buf, pkt) in tx.scratch.iter_mut().zip(pkts) {
-            buf.clear();
-            buf.resize(VIRTIO_NET_HDR_LEN, 0);
-            buf.extend_from_slice(pkt.ip_slice());
+            if !device::gro_payload(buf, pkt) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
         }
         self.dev
             .send_multiple(
@@ -564,6 +544,41 @@ impl RealTunWriter {
             .await?;
         Ok(())
     }
+}
+
+// Carry the device borrow through each future so no write needs boxing.
+struct Submit<F>(F);
+
+impl<'a, D, F, W> device::Sink<'a, Bytes, D, io::Error> for Submit<F>
+where
+    F: Fn(D, &'a [TunFrame], bool) -> W,
+    W: Future<Output = (D, io::Result<()>)>,
+{
+    type Write = W;
+
+    fn submit(&self, dev: D, frames: &'a [TunFrame], gro: bool) -> W {
+        (self.0)(dev, frames, gro)
+    }
+}
+
+async fn write_device<'a>(
+    writer: &'a mut RealTunWriter,
+    frames: &[TunFrame],
+    gro: bool,
+) -> (&'a mut RealTunWriter, io::Result<()>) {
+    #[cfg(target_os = "linux")]
+    if gro {
+        let result = writer.flush_ip_gro(frames).await;
+        return (writer, result);
+    }
+    #[cfg(not(target_os = "linux"))]
+    debug_assert!(!gro);
+    let bytes = match &frames[0] {
+        TunFrame::Vnet(b) if writer.supports_vnet() => &b[..],
+        frame => frame.ip_slice(),
+    };
+    let result = writer.dev.send(bytes).await.map(|_| ());
+    (writer, result)
 }
 
 impl TunWriter for RealTunWriter {
@@ -579,39 +594,10 @@ impl TunWriter for RealTunWriter {
     }
 
     async fn write_batch(&mut self, packets: &[TunFrame]) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        if self.offload.is_some() {
-            // Vnet frames bypass GRO. Flush the borrowed IP run before each
-            // such frame so mixed batches reach the kernel in wire order.
-            let mut result = Ok(());
-            let mut start = 0;
-            for (i, frame) in packets.iter().enumerate() {
-                if let TunFrame::Vnet(b) = frame {
-                    if start < i
-                        && let Err(e) = self.flush_ip_gro(&packets[start..i]).await
-                    {
-                        result = Err(e);
-                    }
-                    if let Err(e) = self.dev.send(b).await {
-                        result = Err(e);
-                    }
-                    start = i + 1;
-                }
-            }
-            if start < packets.len()
-                && let Err(e) = self.flush_ip_gro(&packets[start..]).await
-            {
-                result = Err(e);
-            }
-            return result;
-        }
-        let mut result = Ok(());
-        for pkt in packets {
-            if let Err(e) = self.dev.send(pkt.ip_slice()).await {
-                result = Err(e);
-            }
-        }
-        result
+        let offload = self.supports_vnet();
+        device::write_batch(Submit(write_device), self, packets, offload)
+            .await
+            .1
     }
 }
 
@@ -647,6 +633,12 @@ impl ChannelTun {
     }
 }
 
+impl device::Source<Bytes> for ChannelTunReader {
+    fn try_read(&mut self) -> Option<Bytes> {
+        self.rx.try_recv().ok()
+    }
+}
+
 impl TunReader for ChannelTunReader {
     async fn recv_batch(
         &mut self,
@@ -658,40 +650,57 @@ impl TunReader for ChannelTunReader {
             .recv()
             .await
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        out.push(TunFrame::Ip(first));
-        let mut n = 1;
-        while n < BATCH_SIZE {
-            match self.rx.try_recv() {
-                Ok(p) => {
-                    out.push(TunFrame::Ip(p));
-                    n += 1;
-                }
-                Err(_) => break,
-            }
-        }
-        Ok(n)
+        Ok(device::recv_batch(first, self, out, false))
     }
+}
+
+async fn write_channel<'a>(
+    writer: &'a mut ChannelTunWriter,
+    frames: &[TunFrame],
+    _gro: bool,
+) -> (&'a mut ChannelTunWriter, io::Result<()>) {
+    let Some(bytes) = frames[0].plain_bytes() else {
+        return (writer, Err(io::ErrorKind::InvalidData.into()));
+    };
+    let result = writer
+        .tx
+        .send(bytes)
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe));
+    (writer, result)
 }
 
 impl TunWriter for ChannelTunWriter {
     async fn write_batch(&mut self, packets: &[TunFrame]) -> io::Result<()> {
-        for p in packets {
-            let bytes = match p {
-                TunFrame::Ip(b) => b.clone(),
-                TunFrame::Vnet(b) => b.slice(crate::packet::VNET_HDR_LEN..),
-            };
-            self.tx
-                .send(bytes)
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        }
-        Ok(())
+        device::write_batch(Submit(write_channel), self, packets, false)
+            .await
+            .1
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn channel_strips_only_complete_vnet_headers() {
+        let (_, mut writer, mut kernel) = ChannelTun::new(4);
+        let short = TunFrame::Vnet(Bytes::from_static(b"short"));
+        assert_eq!(
+            writer.write_batch(&[short]).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let input = [
+            TunFrame::Ip(Bytes::from_static(b"a")),
+            TunFrame::Vnet(Bytes::from_static(b"0123456789b")),
+            TunFrame::Ip(Bytes::from_static(b"c")),
+        ];
+        writer.write_batch(&input).await.unwrap();
+        for expected in [b"a", b"b", b"c"] {
+            assert_eq!(kernel.rx_out.try_recv().unwrap().as_ref(), expected);
+        }
+        assert!(kernel.rx_out.try_recv().is_err());
+    }
 
     #[test]
     fn bsd_tun_name_matches_only_numbered_tun_units() {

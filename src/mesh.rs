@@ -43,14 +43,15 @@ use crate::{
     firewall::{FirewallConfig, FirewallHandle},
     invite::{BootstrapPeer, INVITE_VERSION, INVITE_VERSION_HUB, InvitePayload},
     protocol::{
-        ControlMsg, LANE_FLAG_VNET_HDR, LANE_HELLO_LEN, MAX_HOSTNAME_LEN, MAX_PEX_PEERS,
-        PROTOCOL_VERSION, compute_auth_mac, compute_lane_auth_mac, export_session_ekm,
-        read_control_msg, verify_auth_mac, write_control_msg,
+        ControlMsg, LANE_HELLO_LEN, MAX_HOSTNAME_LEN, MAX_PEX_PEERS, PROTOCOL_VERSION,
+        compute_auth_mac, compute_lane_auth_mac, export_session_ekm, read_control_msg,
+        verify_auth_mac, write_control_msg,
     },
     routing::{
         ActiveConn, CounterSnapshot, InstallOutcome, PeerHandle, PeerInfo, PeerRegistry,
         RegisterOutcome, UpdateSource, is_canonical,
     },
+    transport::lane,
     tun::{TunInfo, TunReader, TunWriter},
 };
 
@@ -1651,7 +1652,8 @@ impl MeshCtx {
             .registry
             .dial_addr(&remote_id)
             .unwrap_or_else(|| EndpointAddr::from(remote_id));
-        let policy = self.rx_policy(self.is_hub_peer(&remote_id));
+        let mut policy = self.rx_policy(self.is_hub_peer(&remote_id));
+        policy.tun_vnet_hdr = use_vnet;
         let mut futs = Vec::with_capacity(n_lanes);
         for lane_idx in 0..n_lanes {
             let ctx = self.clone();
@@ -1680,7 +1682,6 @@ impl MeshCtx {
                     lane_conn.close(VarInt::from_u32(1), b"ekm");
                     return None;
                 };
-                let flags = if use_vnet { LANE_FLAG_VNET_HDR } else { 0 };
                 let mut send = match lane_conn.open_uni().await {
                     Ok(s) => s,
                     Err(_) => {
@@ -1688,7 +1689,6 @@ impl MeshCtx {
                         return None;
                     }
                 };
-                let mut hello = [0u8; LANE_HELLO_LEN];
                 let mac = compute_lane_auth_mac(
                     &ctx.network_secret,
                     &lane_ekm,
@@ -1696,9 +1696,7 @@ impl MeshCtx {
                     &ctx.local_id(),
                     &remote_id,
                 );
-                hello[..32].copy_from_slice(&mac);
-                hello[32] = lane_idx as u8;
-                hello[33] = flags;
+                let hello = lane::hello(&mac, lane_idx as u8, use_vnet);
                 if send.write_all(&hello).await.is_err() {
                     lane_conn.close(VarInt::from_u32(1), b"hello write");
                     return None;
@@ -1726,8 +1724,13 @@ impl MeshCtx {
                     &remote_id,
                     &ctx.local_id(),
                 );
-                let got: [u8; 32] = peer_hello[..32].try_into().unwrap();
-                if !verify_auth_mac(&expected, &got) {
+                let Some((got, _, _)) = lane::parse_hello(&peer_hello) else {
+                    lane_conn.close(VarInt::from_u32(1), b"invalid lane flags");
+                    return None;
+                };
+                if !verify_auth_mac(&expected, &got)
+                    || !lane::accepts_reply(lane_idx as u8, use_vnet, &peer_hello)
+                {
                     lane_conn.close(VarInt::from_u32(1), b"lane auth failed");
                     return None;
                 }
@@ -1798,18 +1801,19 @@ impl MeshCtx {
             &remote_id,
             &self.local_id(),
         );
-        let got: [u8; 32] = peer_hello[..32].try_into().unwrap();
+        let Some((got, lane_idx, requested_vnet)) = lane::parse_hello(&peer_hello) else {
+            lane_conn.close(VarInt::from_u32(1), b"invalid lane flags");
+            return Err(VpnError::Protocol("invalid lane flags".into()));
+        };
         if !verify_auth_mac(&expected, &got) {
             lane_conn.close(VarInt::from_u32(1), b"lane auth failed");
             return Err(VpnError::Auth("invalid lane MAC".into()));
         }
-        let lane_idx = peer_hello[32];
-        let use_vnet = self.tun_vnet_hdr && (peer_hello[33] & LANE_FLAG_VNET_HDR != 0);
+        let use_vnet = self.tun_vnet_hdr && requested_vnet;
         let mut send = lane_conn
             .open_uni()
             .await
             .map_err(|e| VpnError::Transport(format!("lane open_uni: {e}")))?;
-        let mut reply = [0u8; LANE_HELLO_LEN];
         let mac = compute_lane_auth_mac(
             &self.network_secret,
             &lane_ekm,
@@ -1817,14 +1821,13 @@ impl MeshCtx {
             &self.local_id(),
             &remote_id,
         );
-        reply[..32].copy_from_slice(&mac);
-        reply[32] = lane_idx;
-        reply[33] = if use_vnet { LANE_FLAG_VNET_HDR } else { 0 };
+        let reply = lane::hello(&mac, lane_idx, use_vnet);
         send.write_all(&reply)
             .await
             .map_err(|e| VpnError::Transport(format!("lane reply write: {e}")))?;
 
-        let policy = self.rx_policy(self.is_hub_peer(&remote_id));
+        let mut policy = self.rx_policy(self.is_hub_peer(&remote_id));
+        policy.tun_vnet_hdr = use_vnet;
         let (lane_tx, lane_rx) = mpsc::channel(BULK_LANE_CHANNEL_CAP);
         self.tasks.spawn(datapath::run_bulk_lane_rx(
             recv,
@@ -1889,9 +1892,11 @@ impl MeshCtx {
             handle.set_idle_parked(true);
         }
         self.registry.clear_connection(&remote_id, stable_id);
-        let _ = self
-            .tun_tx
-            .try_send(TunMsg::BulkClosed { peer_session: stable_id });
+        // Never lose the reorder-window teardown when the writer queue is full.
+        tokio::select! {
+            _ = self.cancel.cancelled() => {}
+            _ = self.tun_tx.send(TunMsg::BulkClosed { peer_session: stable_id }) => {}
+        }
         // Lazy mode and remote idle disconnects redial only on outbound demand.
         if !self.lazy_connect && !peer_idle {
             handle.wake();

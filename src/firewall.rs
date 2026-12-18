@@ -25,27 +25,18 @@ use arc_swap::{ArcSwap, Guard};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use crate::transport::flow::{ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, TCP_FLAG_ACK, TCP_FLAG_SYN};
+pub use crate::transport::{
+    flow::{FlowKey, L4Packet, parse_ipv4_l4},
+    ipv4::IP_PROTO_ICMP,
+};
 use crate::{
     VpnError,
-    packet::{IP_PROTO_TCP, IP_PROTO_UDP, IPV4_MIN_HEADER_LEN},
+    packet::{IP_PROTO_TCP, IP_PROTO_UDP},
+    transport::{filter, track},
 };
 
-pub const IP_PROTO_ICMP: u8 = 1;
-#[cfg(test)]
-const TCP_FLAG_SYN: u8 = 0x02;
-const TCP_FLAG_RST: u8 = 0x04;
-const TCP_FLAG_ACK: u8 = 0x10;
-const ICMP_ECHO_REPLY: u8 = 0;
-const ICMP_ECHO_REQUEST: u8 = 8;
-
-/// Maximum tracked outbound flows per peer (prevents unbounded memory growth).
-const MAX_CONNTRACK_PER_PEER: usize = 4096;
-/// Refresh interval for cached active flows on the hot path.
-const FLOW_CACHE_REFRESH_MS: u64 = 1_000;
-/// Idle expiration for tracked outbound flows.
-const TCP_FLOW_TTL_MS: u64 = 120_000;
-const UDP_FLOW_TTL_MS: u64 = 30_000;
-const ICMP_FLOW_TTL_MS: u64 = 15_000;
 /// Maximum rules accepted in configuration.
 pub const MAX_FIREWALL_RULES: usize = 256;
 
@@ -182,7 +173,9 @@ impl FirewallRule {
         if let Some(peer) = &self.peer {
             let trimmed = peer.trim();
             if trimmed.is_empty() {
-                return Err(VpnError::Config("firewall peer filter cannot be empty".into()));
+                return Err(VpnError::Config(
+                    "firewall peer filter cannot be empty".into(),
+                ));
             }
             if trimmed.parse::<Ipv4Addr>().is_err()
                 && !trimmed.chars().all(|c| c.is_ascii_alphanumeric())
@@ -284,78 +277,30 @@ impl FirewallConfig {
     }
 }
 
-#[derive(Clone, Debug)]
-enum PeerMatcher {
-    Any,
-    Ip(Ipv4Addr),
-    IdPrefix(String),
-}
-
-impl PeerMatcher {
-    fn compile(spec: Option<&str>) -> Self {
-        let Some(s) = spec.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
-            return Self::Any;
-        };
-        if let Ok(ip) = s.parse::<Ipv4Addr>() {
-            Self::Ip(ip)
-        } else {
-            Self::IdPrefix(s.to_ascii_lowercase())
-        }
-    }
-
-    #[inline]
-    fn matches(&self, peer_id_lower: &str, peer_ip: Ipv4Addr) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Ip(ip) => *ip == peer_ip,
-            Self::IdPrefix(prefix) => peer_id_lower.starts_with(prefix.as_str()),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct CompiledRule {
-    action: FirewallAction,
-    proto: FirewallProto,
-    port_start: u16,
-    port_end: u16,
-    peer: PeerMatcher,
-}
-
-impl CompiledRule {
-    fn compile(rule: &FirewallRule) -> Self {
-        let end = if rule.port_start > 0 && rule.port_end == 0 {
+fn compile_rule(rule: &FirewallRule) -> filter::Rule {
+    let peer = match rule.peer.as_deref().map(str::trim) {
+        None | Some("" | "*") => filter::Scope::Any,
+        Some(s) => match s.parse::<Ipv4Addr>() {
+            Ok(ip) => filter::Scope::Ip(ip.into()),
+            Err(_) => filter::Scope::Prefix(s.to_ascii_lowercase().into_bytes()),
+        },
+    };
+    let proto = match rule.proto {
+        FirewallProto::Any => None,
+        FirewallProto::Tcp => Some(IP_PROTO_TCP),
+        FirewallProto::Udp => Some(IP_PROTO_UDP),
+        FirewallProto::Icmp => Some(IP_PROTO_ICMP),
+    };
+    filter::Rule {
+        allow: rule.action == FirewallAction::Allow,
+        proto,
+        start: rule.port_start,
+        end: if rule.port_end == 0 {
             rule.port_start
         } else {
             rule.port_end
-        };
-        Self {
-            action: rule.action,
-            proto: rule.proto,
-            port_start: rule.port_start,
-            port_end: end,
-            peer: PeerMatcher::compile(rule.peer.as_deref()),
-        }
-    }
-
-    #[inline]
-    fn matches_l4(&self, proto: u8, dst_port: Option<u16>) -> bool {
-        let proto_ok = match self.proto {
-            FirewallProto::Any => true,
-            FirewallProto::Tcp => proto == IP_PROTO_TCP,
-            FirewallProto::Udp => proto == IP_PROTO_UDP,
-            FirewallProto::Icmp => proto == IP_PROTO_ICMP,
-        };
-        if !proto_ok {
-            return false;
-        }
-        if self.port_start == 0 {
-            return true;
-        }
-        match dst_port {
-            Some(p) => p >= self.port_start && p <= self.port_end,
-            None => false,
-        }
+        },
+        peer,
     }
 }
 
@@ -365,13 +310,13 @@ pub struct CompiledFirewall {
     pub enabled: bool,
     pub default_policy: FirewallAction,
     pub allow_icmp: bool,
-    rules: Vec<CompiledRule>,
+    rules: Vec<filter::Rule>,
     raw: FirewallConfig,
 }
 
 impl CompiledFirewall {
     pub fn compile(cfg: &FirewallConfig) -> Self {
-        let rules = cfg.rules.iter().map(CompiledRule::compile).collect();
+        let rules = cfg.rules.iter().map(compile_rule).collect();
         Self {
             enabled: cfg.enabled,
             default_policy: cfg.default_policy,
@@ -396,88 +341,38 @@ impl CompiledFirewall {
         conntrack: &PeerConntrack,
         cache: &mut RxFlowCache,
     ) -> bool {
-        if !self.enabled {
-            return true;
-        }
-        let Some(l4) = parse_ipv4_l4(ip_pkt) else {
-            return false;
-        };
-        match l4 {
-            L4Packet::NonInitialFragment => false,
-            L4Packet::Tcp {
-                src_port,
-                dst_port,
-                flags,
-            } => {
-                // Outbound-initiated TCP replies carry ACK or RST (never a bare SYN).
-                let is_reply = (flags & (TCP_FLAG_ACK | TCP_FLAG_RST)) != 0;
-                if is_reply
-                    && conntrack.matches_inbound(
-                        FlowKey {
-                            proto: IP_PROTO_TCP,
-                            local_port: dst_port,
-                            remote_port: src_port,
-                        },
-                        cache,
-                    )
-                {
-                    return true;
-                }
-                self.eval_rules(peer_id_lower, peer_ip, IP_PROTO_TCP, Some(dst_port))
-            }
-            L4Packet::Udp { src_port, dst_port } => {
-                if conntrack.matches_inbound(
-                    FlowKey {
-                        proto: IP_PROTO_UDP,
-                        local_port: dst_port,
-                        remote_port: src_port,
-                    },
-                    cache,
-                ) {
-                    return true;
-                }
-                self.eval_rules(peer_id_lower, peer_ip, IP_PROTO_UDP, Some(dst_port))
-            }
-            L4Packet::Icmp { icmp_type, echo_id } => {
-                if icmp_type == ICMP_ECHO_REPLY
-                    && conntrack.matches_inbound(
-                        FlowKey {
-                            proto: IP_PROTO_ICMP,
-                            local_port: echo_id,
-                            remote_port: 0,
-                        },
-                        cache,
-                    )
-                {
-                    return true;
-                }
-                for rule in &self.rules {
-                    if rule.peer.matches(peer_id_lower, peer_ip)
-                        && rule.matches_l4(IP_PROTO_ICMP, None)
-                    {
-                        return rule.action == FirewallAction::Allow;
-                    }
-                }
-                self.allow_icmp || self.default_policy == FirewallAction::Allow
-            }
-            L4Packet::Other(proto) => self.eval_rules(peer_id_lower, peer_ip, proto, None),
-        }
+        self.allow_frame(
+            peer_id_lower,
+            peer_ip.into(),
+            ip_pkt,
+            false,
+            conntrack,
+            cache,
+        )
     }
 
+    /// Only call with `gso` after validating the peer's virtio header.
     #[inline]
-    fn eval_rules(
+    pub(crate) fn allow_frame(
         &self,
-        peer_id_lower: &str,
-        peer_ip: Ipv4Addr,
-        proto: u8,
-        dst_port: Option<u16>,
+        id: &str,
+        source: u32,
+        pkt: &[u8],
+        gso: bool,
+        conntrack: &PeerConntrack,
+        cache: &mut RxFlowCache,
     ) -> bool {
-        for rule in &self.rules {
-            if rule.peer.matches(peer_id_lower, peer_ip) && rule.matches_l4(proto, dst_port) {
-                return rule.action == FirewallAction::Allow;
-            }
-        }
-        self.default_policy == FirewallAction::Allow
+        filter::allow_inbound(
+            self.enabled,
+            &self.rules,
+            self.default_policy == FirewallAction::Allow,
+            self.allow_icmp,
+            id.as_bytes(),
+            source,
+            pkt,
+            gso,
+            &mut Replies { conntrack, cache },
+        )
     }
 }
 
@@ -523,117 +418,52 @@ impl Default for FirewallHandle {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Zero-allocation IPv4 L4 parser
-// ---------------------------------------------------------------------------
+/// Per-task caches are scoped to a connection and remote IP, not just ports.
+#[derive(Default, Clone, Copy)]
+pub struct TxFlowCache(track::FlowCache);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum L4Packet {
-    Tcp {
-        src_port: u16,
-        dst_port: u16,
-        flags: u8,
-    },
-    Udp {
-        src_port: u16,
-        dst_port: u16,
-    },
-    Icmp {
-        icmp_type: u8,
-        echo_id: u16,
-    },
-    Other(u8),
-    NonInitialFragment,
+#[derive(Default, Clone, Copy)]
+pub struct RxFlowCache(track::FlowCache);
+
+struct Replies<'a> {
+    conntrack: &'a PeerConntrack,
+    cache: &'a mut RxFlowCache,
 }
 
-/// Extracts L4 protocol & ports from a validated IPv4 packet without allocating.
-#[inline]
-pub fn parse_ipv4_l4(pkt: &[u8]) -> Option<L4Packet> {
-    if pkt.len() < IPV4_MIN_HEADER_LEN || pkt[0] >> 4 != 4 {
-        return None;
-    }
-    let ihl = ((pkt[0] & 0x0F) as usize) * 4;
-    if ihl < IPV4_MIN_HEADER_LEN || pkt.len() < ihl {
-        return None;
-    }
-    let total_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
-    if total_len < ihl || total_len > pkt.len() {
-        return None;
-    }
-    let frag_off = u16::from_be_bytes([pkt[6], pkt[7]]) & 0x1FFF;
-    if frag_off != 0 {
-        return Some(L4Packet::NonInitialFragment);
-    }
-    let proto = pkt[9];
-    let l4 = &pkt[ihl..total_len];
-    match proto {
-        IP_PROTO_TCP => {
-            if l4.len() < 20 {
-                return None;
-            }
-            Some(L4Packet::Tcp {
-                src_port: u16::from_be_bytes([l4[0], l4[1]]),
-                dst_port: u16::from_be_bytes([l4[2], l4[3]]),
-                flags: l4[13],
-            })
-        }
-        IP_PROTO_UDP => {
-            if l4.len() < 8 {
-                return None;
-            }
-            Some(L4Packet::Udp {
-                src_port: u16::from_be_bytes([l4[0], l4[1]]),
-                dst_port: u16::from_be_bytes([l4[2], l4[3]]),
-            })
-        }
-        IP_PROTO_ICMP => {
-            if l4.len() < 8 {
-                return None;
-            }
-            Some(L4Packet::Icmp {
-                icmp_type: l4[0],
-                echo_id: u16::from_be_bytes([l4[4], l4[5]]),
-            })
-        }
-        other => Some(L4Packet::Other(other)),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Per-peer stateful outbound conntrack
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FlowKey {
-    pub proto: u8,
-    pub local_port: u16,
-    pub remote_port: u16,
-}
-
-impl FlowKey {
+impl filter::Replies for Replies<'_> {
     #[inline]
-    fn ttl_ms(self) -> u64 {
-        match self.proto {
-            IP_PROTO_TCP => TCP_FLOW_TTL_MS,
-            IP_PROTO_UDP => UDP_FLOW_TTL_MS,
-            _ => ICMP_FLOW_TTL_MS,
-        }
+    fn check(&mut self, key: FlowKey) -> bool {
+        self.conntrack.matches_inbound(key, self.cache)
     }
 }
 
-/// 1-entry TX task cache avoiding per-packet locking on steady bulk flows.
-#[derive(Default, Clone, Copy)]
-pub struct TxFlowCache {
-    peer_ptr: usize,
-    key: Option<FlowKey>,
-    recorded_ms: u64,
+// Both firewall and federation use the same locked-map adapter.
+impl<K: Copy + Eq + std::hash::Hash, V: Copy> track::Table<K, V> for FxHashMap<K, V> {
+    fn size(&self) -> usize {
+        self.len()
+    }
+
+    fn lookup(&self, k: K) -> Option<V> {
+        self.get(&k).copied()
+    }
+
+    fn put(&mut self, k: K, v: V) {
+        self.insert(k, v);
+    }
+
+    fn remove_key(&mut self, k: K) {
+        self.remove(&k);
+    }
+
+    fn retain_if<F: Fn(K, V) -> bool>(&mut self, f: F) {
+        self.retain(|k, v| f(*k, *v));
+    }
 }
 
-/// 1-entry RX task cache avoiding per-packet locking on steady bulk flows.
-#[derive(Default, Clone, Copy)]
-pub struct RxFlowCache {
-    key: Option<FlowKey>,
-    verified_ms: u64,
+impl track::PeerTable for FxHashMap<FlowKey, u64> {
+    fn oldest(&self) -> Option<FlowKey> {
+        self.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k)
+    }
 }
 
 /// Per-peer outbound connection-tracking table.
@@ -651,79 +481,33 @@ impl PeerConntrack {
     /// return traffic is allowed through an inbound firewall.
     #[inline]
     pub fn record_outbound(&self, peer_ptr: usize, ip_pkt: &[u8], cache: &mut TxFlowCache) {
-        let Some(l4) = parse_ipv4_l4(ip_pkt) else {
-            return;
-        };
-        let key = match l4 {
-            L4Packet::Tcp {
-                src_port,
-                dst_port,
-                flags,
-            } => {
-                if (flags & TCP_FLAG_RST) != 0 {
-                    return;
-                }
-                FlowKey {
-                    proto: IP_PROTO_TCP,
-                    local_port: src_port,
-                    remote_port: dst_port,
-                }
-            }
-            L4Packet::Udp { src_port, dst_port } => FlowKey {
-                proto: IP_PROTO_UDP,
-                local_port: src_port,
-                remote_port: dst_port,
-            },
-            L4Packet::Icmp { icmp_type, echo_id } if icmp_type == ICMP_ECHO_REQUEST => FlowKey {
-                proto: IP_PROTO_ICMP,
-                local_port: echo_id,
-                remote_port: 0,
-            },
-            _ => return,
-        };
-        let now = monotonic_ms();
-        if cache.peer_ptr == peer_ptr
-            && cache.key == Some(key)
-            && now.saturating_sub(cache.recorded_ms) < FLOW_CACHE_REFRESH_MS
-        {
-            return;
-        }
-        cache.peer_ptr = peer_ptr;
-        cache.key = Some(key);
-        cache.recorded_ms = now;
-
-        let mut map = self.flows.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_CONNTRACK_PER_PEER && !map.contains_key(&key) {
-            map.retain(|k, ts| now.saturating_sub(*ts) < k.ttl_ms());
-            if map.len() >= MAX_CONNTRACK_PER_PEER
-                && let Some((&oldest, _)) = map.iter().min_by_key(|(_, ts)| **ts)
-            {
-                map.remove(&oldest);
-            }
-        }
-        map.insert(key, now);
+        self.record_frame(peer_ptr, ip_pkt, false, cache);
     }
 
-    /// Returns `true` if `key` matches an active outbound-initiated flow.
+    #[inline]
+    pub(crate) fn record_frame(&self, peer: usize, pkt: &[u8], gso: bool, cache: &mut TxFlowCache) {
+        let now = monotonic_ms();
+        if let Some(key) = track::outbound(peer, pkt, gso, &cache.0, now) {
+            let mut map = self.flows.lock().unwrap_or_else(|e| e.into_inner());
+            track::record_outbound(&mut *map, key, now);
+            cache.0.remember(peer, key, now);
+        }
+    }
+
+    /// Returns `true` for the reverse direction of an active outbound flow.
     #[inline]
     pub fn matches_inbound(&self, key: FlowKey, cache: &mut RxFlowCache) -> bool {
         let now = monotonic_ms();
-        if cache.key == Some(key) && now.saturating_sub(cache.verified_ms) < FLOW_CACHE_REFRESH_MS {
+        let peer = std::ptr::from_ref(self).addr();
+        if cache.0.hit(peer, key, now) {
             return true;
         }
         let mut map = self.flows.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(&last_ms) = map.get(&key) else {
-            return false;
-        };
-        if now.saturating_sub(last_ms) > key.ttl_ms() {
-            map.remove(&key);
-            return false;
+        let matched = track::matches_inbound(&mut *map, key, now);
+        if matched {
+            cache.0.remember(peer, key, now);
         }
-        // Refresh flow timestamp while bidirectional traffic is active.
-        map.insert(key, now);
-        cache.key = Some(key);
-        cache.verified_ms = now;
-        true
+        matched
     }
 
     pub fn clear(&self) {
@@ -944,6 +728,29 @@ mod tests {
     }
 
     #[test]
+    fn hub_return_traffic_is_scoped_to_the_actual_remote_ip() {
+        let fw = CompiledFirewall::compile(&FirewallConfig {
+            enabled: true,
+            default_policy: FirewallAction::Deny,
+            ..Default::default()
+        });
+        let ct = PeerConntrack::new();
+        let mut rx = RxFlowCache::default();
+        let local = Ipv4Addr::new(10, 0, 0, 1);
+        let remote = Ipv4Addr::new(10, 1, 0, 2);
+        let other = Ipv4Addr::new(10, 1, 0, 3);
+        ct.record_outbound(
+            1,
+            &build_ipv4_udp(local, remote, 4000, 53),
+            &mut TxFlowCache::default(),
+        );
+        for (src, expected) in [(other, false), (remote, true), (other, false)] {
+            let reply = build_ipv4_udp(src, local, 53, 4000);
+            assert_eq!(fw.allow_inbound("hub", src, &reply, &ct, &mut rx), expected);
+        }
+    }
+
+    #[test]
     fn non_initial_ip_fragments_are_dropped_when_enabled() {
         let cfg = FirewallConfig {
             enabled: true,
@@ -971,7 +778,10 @@ mod tests {
     fn port_parsing_and_validation() {
         assert_eq!(FirewallRule::parse_ports("*").unwrap(), (0, 0));
         assert_eq!(FirewallRule::parse_ports("22").unwrap(), (22, 22));
-        assert_eq!(FirewallRule::parse_ports("8000-8100").unwrap(), (8000, 8100));
+        assert_eq!(
+            FirewallRule::parse_ports("8000-8100").unwrap(),
+            (8000, 8100)
+        );
         assert!(FirewallRule::parse_ports("0").is_err());
         assert!(FirewallRule::parse_ports("9000-8000").is_err());
 

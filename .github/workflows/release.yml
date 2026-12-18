@@ -11,6 +11,15 @@ permissions:
   contents: read
 
 jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --no-self-update
+      - run: bash .github/scripts/verify-transport.sh
+
   build:
     # Release commits are built by the tag push, not twice on main and the tag.
     if: github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'Release v')
@@ -236,7 +245,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [nix, openbsd, android, windows-installer]
+    needs: [transport, nix, openbsd, android, windows-installer]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
