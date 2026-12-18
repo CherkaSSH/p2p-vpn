@@ -307,6 +307,21 @@ jobs:
           **Switching from the preview?** Android installs `tech.p2pvpn` separately from `io.p2pvpn.preview`. Import your invite in the new app and check that you can connect before removing the preview.
 
           INTRO
+          elif [[ $GITHUB_REF_NAME == v0.3.0 ]]; then
+            cat > notes.md <<'INTRO'
+          ### Redesigned Android app with full control-plane parity
+
+          The Android app (`p2p-vpn-android.apk`, package `tech.p2pvpn`) has been rebuilt from scratch in Kotlin and Jetpack Compose using Material 3 Expressive with Material You dynamic color enabled by default.
+
+          - **Daily-driver VPN ergonomics:** one-tap profile switching, Quick Settings tile, Always-On VPN support, per-app split-tunnel exclusions, tap-to-copy virtual IPs and endpoint IDs, live throughput/RTT/Direct-vs-Relay telemetry, `dpvn:` / `dpvnhub:` deep-link and share-sheet intake, and offline QR code invite sharing and scanning.
+          - **Desktop control-plane parity:** manage peer approvals (approve, deny, revoke, require approval), live-reloading inbound L3/L4 firewall rules, mesh/hub/spoke topology and lazy-connect settings, and hub-to-hub federation directly from Android.
+          - **Seamless upgrade:** keeps your saved profiles and private keys from v0.2.x.
+
+          ### Verified data plane
+
+          The transport data plane (`src/transport`) is now checked with Verus (`--no-cheating` in CI), covering IPv4/VNET validation, checksums, fragmentation and reassembly, lane framing and reordering, routing, firewall rules, and federation drain decisions.
+
+          INTRO
           else
             : > notes.md
           fi
