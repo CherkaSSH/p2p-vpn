@@ -17,8 +17,8 @@ android {
         applicationId = "tech.p2pvpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = envVersionCode ?: 5
-        versionName = envVersionName ?: "0.3.0"
+        versionCode = envVersionCode ?: 6
+        versionName = envVersionName ?: "0.3.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

@@ -322,6 +322,15 @@ jobs:
           The transport data plane (`src/transport`) is now checked with Verus (`--no-cheating` in CI), covering IPv4/VNET validation, checksums, fragmentation and reassembly, lane framing and reordering, routing, firewall rules, and federation drain decisions.
 
           INTRO
+          elif [[ $GITHUB_REF_NAME == v0.3.1 ]]; then
+            cat > notes.md <<'INTRO'
+          ### Fix config overwrite split-brain while daemon is running (#1)
+
+          - **Daemon drift detection:** `MeshNode` watches the loaded `config.toml` and reports identity or network parameter mismatches in `DaemonStatus.config_mismatch` (surfaced in `p2p-vpn status`, `p2p-vpn invite`, and daemon logs).
+          - **CLI `init` / `join`:** automatically restarts the active system service when run as root, or warns prominently when a manual/elevated restart is required.
+          - **Desktop GUI & TUI:** automatically restarts an active service when Setup overwrites `config.toml`, invalidates stale invites on service restart or daemon identity change, and displays a mismatch banner with a one-click Restart button on the Dashboard and Invite tabs.
+
+          INTRO
           else
             : > notes.md
           fi
