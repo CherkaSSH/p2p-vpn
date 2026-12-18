@@ -66,7 +66,7 @@ Before updating or uninstalling, disconnect and quit p2p-vpn from the system tra
 
 Download `p2p-vpn-android.apk` from the latest GitHub release, or build locally for ARM64
 phones and x86-64 emulators on Linux or macOS.
-Set `ANDROID_HOME` to an SDK with platform 35, build tools 36.0.0 and NDK 28.2.13676358.
+Set `ANDROID_HOME` to an SDK with platform 37.0, build tools 36.0.0 and NDK 28.2.13676358.
 Use JDK 17 and a current Rust toolchain.
 
 ```sh

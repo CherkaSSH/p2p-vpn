@@ -7,7 +7,7 @@ export ANDROID_SDK_ROOT="$sdk"
 
 ndk_version=28.2.13676358
 build_tools_version=36.0.0
-platform_version=android-35
+platform_version=android-37.0
 
 missing=()
 [[ -d "$sdk/platforms/$platform_version" ]] || missing+=("platforms;$platform_version")
@@ -41,7 +41,7 @@ elif [[ ${REQUIRE_RELEASE_SIGNING:-0} == 1 ]]; then
 fi
 
 out="$PWD/p2p-vpn-android.apk"
-APK_OUT="$out" bash android/build-apk.sh
+APK_OUT="$out" GRADLE_TASK=assembleRelease bash android/build-apk.sh
 
 "$sdk/build-tools/$build_tools_version/zipalign" -c -P 16 4 "$out"
 badging=$("$sdk/build-tools/$build_tools_version/aapt2" dump badging "$out")

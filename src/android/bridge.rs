@@ -12,19 +12,25 @@ use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv,
     objects::{GlobalRef, JClass, JObject, JString},
-    sys::{jint, jstring},
+    sys::{jboolean, jint, jstring},
 };
 use serde_json::json;
 use tokio::runtime::{Builder, Runtime};
 
-use super::{Config, InvitePayload, Profile, load};
+use super::{
+    AccessAction, InvitePayload, Profile, inspect_hub_token, load, offline_invite_for_path,
+    profile_summary_json, remove_static_peer_if_present, update_firewall, update_offline_access,
+    update_require_approval, update_topology,
+};
 use crate::{
-    config::PeerStateStore,
+    config::{PeerStateStore, TopologyConfig, parse_endpoint_id},
+    firewall::FirewallConfig,
     mesh::{MeshHandle, MeshNode, MeshRuntimeOpts},
     tun::RealTun,
 };
 
 struct Session {
+    config_path: PathBuf,
     mesh: MeshHandle,
     runtime: Runtime,
 }
@@ -55,11 +61,8 @@ fn config_path(env: &mut JNIEnv<'_>, dir: &JString<'_>) -> Result<PathBuf> {
     Ok(PathBuf::from(path).join("config.toml"))
 }
 
-fn summary(env: &JNIEnv<'_>, cfg: &Config) -> Result<jstring> {
-    let info = json!({
-        "name": cfg.network.name, "hostname": cfg.network.hostname,
-        "subnet": cfg.network.subnet, "ip": cfg.interface.ip, "mtu": cfg.interface.mtu,
-    });
+fn summary_string(env: &JNIEnv<'_>, path: &std::path::Path, cfg: &crate::config::Config) -> Result<jstring> {
+    let info = profile_summary_json(path, cfg)?;
     Ok(env.new_string(info.to_string())?.into_raw())
 }
 
@@ -118,7 +121,7 @@ extern "system" fn Java_tech_p2pvpn_MeshEngine_writeProfile(
         let existing = path.try_exists()?.then(|| load(&path)).transpose()?;
         let config = profile.configure(existing, &token)?;
         config.save(&path).context("Could not save this profile.")?;
-        summary(env, &config)
+        summary_string(env, &path, &config)
     })
 }
 
@@ -130,7 +133,8 @@ extern "system" fn Java_tech_p2pvpn_MeshEngine_readProfile(
 ) -> jstring {
     call(env, |env| {
         let path = config_path(env, &dir)?;
-        summary(env, &load(&path)?)
+        let cfg = load(&path)?;
+        summary_string(env, &path, &cfg)
     })
 }
 
@@ -171,7 +175,11 @@ extern "system" fn Java_tech_p2pvpn_MeshEngine_startVpn(
                 .await
             }))
             .context("VPN startup failed.")??;
-        *current = Some(Session { mesh, runtime });
+        *current = Some(Session {
+            config_path: path,
+            mesh,
+            runtime,
+        });
         Ok(())
     });
 }
@@ -198,6 +206,305 @@ extern "system" fn Java_tech_p2pvpn_MeshEngine_invite(env: JNIEnv, _: JClass) ->
             .context("Connect before sharing an invite.")?;
         Ok(env.new_string(active.mesh.build_invite()?)?.into_raw())
     })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_offlineInvite(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+) -> jstring {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let current = session();
+        let token = if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active.mesh.build_invite()?
+        } else {
+            drop(current);
+            offline_invite_for_path(&path)?
+        };
+        Ok(env.new_string(token)?.into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_approvePeer(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw_id: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw_id).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .approve_peer(id)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        } else {
+            drop(current);
+            update_offline_access(&path, &id.to_string(), AccessAction::Approve)?;
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_denyPeer(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw_id: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw_id).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .deny_peer(id)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        } else {
+            drop(current);
+            update_offline_access(&path, &id.to_string(), AccessAction::Deny)?;
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_revokePeer(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw_id: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw_id).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .revoke_peer(id)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        } else {
+            drop(current);
+            update_offline_access(&path, &id.to_string(), AccessAction::Revoke)?;
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_removePeer(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw_id: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw_id).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let canonical = id.to_string();
+        remove_static_peer_if_present(&path, &canonical)?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .deny_peer(id)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        } else {
+            drop(current);
+            update_offline_access(&path, &canonical, AccessAction::Deny)?;
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_setRequireApproval(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    require: jboolean,
+) {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let enabled = require != 0;
+        update_require_approval(&path, enabled)?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .set_require_approval(enabled)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_setFirewall(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    firewall_json: JString,
+) -> jstring {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw: String = env.get_string(&firewall_json)?.into();
+        let fw: FirewallConfig =
+            serde_json::from_str(&raw).context("Invalid firewall configuration.")?;
+        let normalized = update_firewall(&path, fw)?;
+        let current = session();
+        if let Some(active) = current.as_ref().filter(|s| s.config_path == path) {
+            active
+                .mesh
+                .set_firewall(normalized.clone())
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        }
+        Ok(env
+            .new_string(serde_json::to_string(&normalized)?)?
+            .into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_saveTopology(
+    env: JNIEnv,
+    _: JClass,
+    dir: JString,
+    topology_json: JString,
+    lan_discovery: jboolean,
+) -> jstring {
+    call(env, |env| {
+        let path = config_path(env, &dir)?;
+        let raw: String = env.get_string(&topology_json)?.into();
+        let topology: TopologyConfig =
+            serde_json::from_str(&raw).context("Invalid topology configuration.")?;
+        let cfg = update_topology(&path, topology, lan_discovery != 0)?;
+        summary_string(env, &path, &cfg)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_hubToken(env: JNIEnv, _: JClass) -> jstring {
+    call(env, |env| {
+        let current = session();
+        let active = current
+            .as_ref()
+            .context("Connect in hub mode before generating a hub token.")?;
+        let token = active
+            .mesh
+            .hub_token()
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(env.new_string(token)?.into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_readHubToken(
+    env: JNIEnv,
+    _: JClass,
+    token: JString,
+) -> jstring {
+    call(env, |env| {
+        let raw: String = env.get_string(&token)?.into();
+        let info = inspect_hub_token(&raw)?;
+        Ok(env.new_string(info.to_string())?.into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_mergeHub(
+    env: JNIEnv,
+    _: JClass,
+    token: JString,
+) {
+    call(env, |env| {
+        let raw: String = env.get_string(&token)?.into();
+        let current = session();
+        let active = current
+            .as_ref()
+            .context("Connect in hub mode before merging hubs.")?;
+        active
+            .mesh
+            .merge_hub(&raw)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_acceptMerge(
+    env: JNIEnv,
+    _: JClass,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let raw: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        let active = current
+            .as_ref()
+            .context("Connect in hub mode first.")?;
+        active
+            .mesh
+            .accept_merge(id)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_denyMerge(
+    env: JNIEnv,
+    _: JClass,
+    endpoint_id: JString,
+) {
+    call(env, |env| {
+        let raw: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        let active = current
+            .as_ref()
+            .context("Connect in hub mode first.")?;
+        active
+            .mesh
+            .deny_merge(id)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_tech_p2pvpn_MeshEngine_unmergeHub(
+    env: JNIEnv,
+    _: JClass,
+    endpoint_id: JString,
+    force: jboolean,
+) {
+    call(env, |env| {
+        let raw: String = env.get_string(&endpoint_id)?.into();
+        let id = parse_endpoint_id(&raw).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        let current = session();
+        let active = current
+            .as_ref()
+            .context("Connect in hub mode first.")?;
+        active
+            .mesh
+            .unmerge_hub(id, force != 0)
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
+    });
 }
 
 #[unsafe(no_mangle)]
