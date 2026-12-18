@@ -168,6 +168,76 @@ impl VpnApp {
         self.pending_copy_invite = false;
     }
 
+    pub(super) fn config_mismatch(&self) -> Option<String> {
+        let status = self.status.as_ref()?;
+        if let Some(m) = &status.config_mismatch {
+            return Some(m.reason.clone());
+        }
+        if let Some(cfg) = &self.local_config {
+            let mut diffs = Vec::new();
+            if cfg
+                .secret_key()
+                .ok()
+                .map(|k| k.public().to_string())
+                .as_deref()
+                != Some(status.endpoint_id.as_str())
+            {
+                diffs.push("endpoint_id");
+            }
+            if cfg.interface.ip != status.local_ip {
+                diffs.push("local_ip");
+            }
+            if cfg.network.subnet != status.subnet {
+                diffs.push("subnet");
+            }
+            if cfg.network.name != status.network_name {
+                diffs.push("network_name");
+            }
+            if !diffs.is_empty() {
+                return Some(format!("{} changed on disk", diffs.join(", ")));
+            }
+        } else if let Some(err) = &self.local_config_err {
+            return Some(err.clone());
+        }
+        None
+    }
+
+    pub(super) fn show_config_mismatch_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(reason) = self.config_mismatch() else {
+            return;
+        };
+        let p = pal();
+        Frame::new()
+            .fill(theme::alpha(p.amber, 16))
+            .stroke(Stroke::new(1.0, theme::alpha(p.amber, 90)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            body_text(
+                                format!(
+                                    "On-disk config differs from running daemon ({reason}). Restart the service to apply changes."
+                                ),
+                                12.5,
+                            )
+                            .color(p.amber),
+                        )
+                        .wrap(),
+                    );
+                    let can_restart = self.service_status.installed
+                        && !self.service_busy
+                        && (self.meshes.active.is_none() || cfg!(target_os = "linux"));
+                    if can_restart && primary_button(ui, tr().settings.service_restart).clicked() {
+                        self.trigger_service_action(ServiceAction::Restart);
+                    }
+                });
+            });
+        ui.add_space(12.0);
+    }
+
     pub(super) fn request_invite(&mut self) {
         self.invite_gen = self.invite_gen.wrapping_add(1);
         if self.local_config.is_none() && self.status.is_none() {
@@ -190,7 +260,11 @@ impl VpnApp {
             return;
         }
         if self.meshes.active.is_some()
-            && (!cfg!(target_os = "linux") || !matches!(action, ServiceAction::Start | ServiceAction::Stop))
+            && (!cfg!(target_os = "linux")
+                || !matches!(
+                    action,
+                    ServiceAction::Start | ServiceAction::Stop | ServiceAction::Restart
+                ))
         {
             return;
         }
@@ -292,6 +366,11 @@ impl VpnApp {
                 WorkerEvent::Status { sock, status, at } => {
                     self.last_sock = sock;
                     let came_online = self.status.is_none();
+                    let identity_changed = self.status.as_ref().is_some_and(|prev| {
+                        prev.endpoint_id != status.endpoint_id
+                            || prev.local_ip != status.local_ip
+                            || prev.network_name != status.network_name
+                    });
                     if self.selected_peer.as_ref().is_some_and(|id| {
                         !status.peers.iter().any(|peer| &peer.endpoint_id == id)
                     }) {
@@ -303,7 +382,9 @@ impl VpnApp {
                         .on_status(self.status.as_ref(), &status, unix_ms());
                     self.status = Some(status);
                     self.last_error = None;
-                    if came_online && self.invite.as_ref().is_some_and(|i| !i.live) {
+                    if (came_online && self.invite.as_ref().is_some_and(|i| !i.live))
+                        || identity_changed
+                    {
                         self.invalidate_invite();
                         if self.tab == Tab::Invite {
                             self.request_invite();
@@ -372,6 +453,12 @@ impl VpnApp {
                                 ServiceAction::Restart => s.service_restarted_toast,
                             };
                             self.notify_ok(msg);
+                            if matches!(action, ServiceAction::Start | ServiceAction::Restart) {
+                                self.invalidate_invite();
+                                if self.tab == Tab::Invite {
+                                    self.request_invite();
+                                }
+                            }
                         }
                         Err(service::ElevationError::Dismissed) => {
                             if let Some(prompt) = &mut self.privilege_prompt {

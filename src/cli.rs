@@ -523,9 +523,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             cfg.topology.forward_between_spokes = forward_spokes;
             cfg.validate()?;
             cfg.save(&path)?;
+            let sync = sync_running_daemon_after_config_write(
+                &path,
+                profile,
+                &sk.public().to_string(),
+            )
+            .await;
             let token = offline_invite(&cfg, &[])?.encode()?;
             if json {
-                return print_json(&serde_json::json!({
+                let mut out = serde_json::json!({
                     "network": cfg.network.name,
                     "subnet": cfg.network.subnet,
                     "config": path,
@@ -534,7 +540,9 @@ pub async fn run(cli: Cli) -> Result<()> {
                     "role": cfg.topology.role,
                     "lazy_connect": cfg.topology.lazy_connect,
                     "invite": token,
-                }));
+                });
+                apply_sync_json(&mut out, sync);
+                return print_json(&out);
             }
             println!(
                 "Created network {:?} ({})",
@@ -545,6 +553,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("Virtual IP:  {}", cfg.interface.ip);
             println!("Endpoint ID: {}", sk.public());
             println!("Invite:      {token}");
+            report_sync_human(&path, profile, sync);
             Ok(())
         }
         Command::Join {
@@ -578,8 +587,14 @@ pub async fn run(cli: Cli) -> Result<()> {
             cfg.topology.lazy_connect |= lazy;
             cfg.validate()?;
             cfg.save(&path)?;
+            let sync = sync_running_daemon_after_config_write(
+                &path,
+                profile,
+                &sk.public().to_string(),
+            )
+            .await;
             if json {
-                return print_json(&serde_json::json!({
+                let mut out = serde_json::json!({
                     "network": cfg.network.name,
                     "subnet": cfg.network.subnet,
                     "config": path,
@@ -588,7 +603,9 @@ pub async fn run(cli: Cli) -> Result<()> {
                     "bootstrap_peers": cfg.peers.len(),
                     "role": cfg.topology.role,
                     "lazy_connect": cfg.topology.lazy_connect,
-                }));
+                });
+                apply_sync_json(&mut out, sync);
+                return print_json(&out);
             }
             println!(
                 "Joined network {:?} ({}) with {} bootstrap peer(s)",
@@ -600,6 +617,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("Virtual IP:  {}", cfg.interface.ip);
             println!("Role:        {}", cfg.topology.role);
             println!("Endpoint ID: {}", sk.public());
+            report_sync_human(&path, profile, sync);
             Ok(())
         }
         Command::Up {
@@ -611,17 +629,34 @@ pub async fn run(cli: Cli) -> Result<()> {
             control_sock,
         } => {
             let sock = resolve_client_sock(control_sock, profile)?;
-            let emit = |token: String, live: bool| {
+            let emit = |token: String, live: bool, mismatch: Option<p2p_vpn::mesh::ConfigMismatch>| {
                 if json {
-                    print_json(&serde_json::json!({ "invite": token, "live": live }))
+                    let mut obj = serde_json::json!({ "invite": token, "live": live });
+                    if let Some(m) = mismatch {
+                        obj["config_mismatch"] = serde_json::json!(m);
+                    }
+                    print_json(&obj)
                 } else {
+                    if let Some(m) = mismatch {
+                        eprintln!(
+                            "warning: live daemon identity differs from on-disk config {} ({}); restart the daemon/service to apply changes",
+                            m.config_path.display(),
+                            m.reason
+                        );
+                    }
                     println!("{token}");
                     Ok(())
                 }
             };
             if sock_exists(&sock) {
                 match request(&sock, &IpcRequest::Invite).await {
-                    Ok(IpcResponse::Invite { token }) => return emit(token, true),
+                    Ok(IpcResponse::Invite { token }) => {
+                        let mismatch = match request(&sock, &IpcRequest::Status).await {
+                            Ok(IpcResponse::Status(st)) => st.config_mismatch,
+                            _ => None,
+                        };
+                        return emit(token, true, mismatch);
+                    }
                     Ok(IpcResponse::Error { message }) => bail!("daemon: {message}"),
                     Ok(_) => bail!("unexpected daemon response"),
                     Err(e) => eprintln!("daemon not reachable ({e}); building offline invite"),
@@ -630,7 +665,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             let path = resolve_cfg(config, profile)?;
             let cfg = Config::load(&path)?;
             let persisted = PeerStateStore::for_config(&path).load();
-            emit(offline_invite(&cfg, &persisted)?.encode()?, false)
+            emit(offline_invite(&cfg, &persisted)?.encode()?, false, None)
         }
         Command::Status { control_sock } => {
             let sock = resolve_client_sock(control_sock, profile)?;
@@ -1611,6 +1646,105 @@ fn refuse_overwrite(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DaemonSyncOutcome {
+    None,
+    Restarted,
+    RestartRequired { service_active: bool },
+}
+
+async fn sync_running_daemon_after_config_write(
+    path: &Path,
+    profile: Option<&str>,
+    new_endpoint_id: &str,
+) -> DaemonSyncOutcome {
+    let daemon_mismatched = match resolve_client_sock(None, profile) {
+        Ok(sock) if sock_exists(&sock) => match request(&sock, &IpcRequest::Status).await {
+            Ok(IpcResponse::Status(st)) => {
+                st.config_mismatch.is_some() || st.endpoint_id != new_endpoint_id
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    let service_active = match profile {
+        None => service::probe_status().active,
+        Some(_name) => {
+            #[cfg(target_os = "linux")]
+            {
+                service::ProfileCommand::active(_name)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        }
+    };
+    if !daemon_mismatched && !service_active {
+        return DaemonSyncOutcome::None;
+    }
+    if service_active && service::is_root() {
+        let restarted = match profile {
+            None => service::control_systemd_service(ServiceAction::Restart).is_ok(),
+            Some(_name) => {
+                #[cfg(target_os = "linux")]
+                {
+                    let sock = resolve_daemon_sock(None, Some(_name)).unwrap_or_default();
+                    service::ProfileCommand::new(_name, ServiceAction::Restart, path, &sock)
+                        .and_then(|cmd| {
+                            cmd.run(service::Elevation::Pkexec)
+                                .map_err(anyhow::Error::new)
+                        })
+                        .is_ok()
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    false
+                }
+            }
+        };
+        if restarted {
+            return DaemonSyncOutcome::Restarted;
+        }
+    }
+    DaemonSyncOutcome::RestartRequired { service_active }
+}
+
+fn apply_sync_json(out: &mut serde_json::Value, sync: DaemonSyncOutcome) {
+    match sync {
+        DaemonSyncOutcome::None => {}
+        DaemonSyncOutcome::Restarted => {
+            out["service_restarted"] = serde_json::Value::Bool(true);
+        }
+        DaemonSyncOutcome::RestartRequired { .. } => {
+            out["restart_required"] = serde_json::Value::Bool(true);
+        }
+    }
+}
+
+fn report_sync_human(path: &Path, profile: Option<&str>, sync: DaemonSyncOutcome) {
+    match sync {
+        DaemonSyncOutcome::None => {}
+        DaemonSyncOutcome::Restarted => {
+            println!("Service:     restarted to apply new config");
+        }
+        DaemonSyncOutcome::RestartRequired { service_active } => {
+            let hint = if service_active {
+                match profile {
+                    Some(name) => format!("sudo systemctl restart p2p-vpn@{name}"),
+                    None => "sudo systemctl restart p2p-vpn (or `p2p-vpn service restart`)".into(),
+                }
+            } else {
+                "restart the running `p2p-vpn up` process".into()
+            };
+            eprintln!(
+                "warning: running daemon is still using the previous identity; {hint} to apply {}",
+                path.display()
+            );
+        }
+    }
+}
+
 fn sock_exists(sock: &Path) -> bool {
     if cfg!(unix) { sock.exists() } else { true }
 }
@@ -1688,6 +1822,7 @@ async fn start_mesh(
         writer,
         MeshRuntimeOpts {
             tun: Some(tun),
+            config_path: Some(config_path.to_path_buf()),
             ..Default::default()
         },
     )
@@ -1762,6 +1897,13 @@ fn human_bytes(n: u64) -> String {
 }
 
 fn print_status(s: &DaemonStatus) {
+    if let Some(m) = &s.config_mismatch {
+        println!(
+            "WARNING:   on-disk config {} differs from running daemon ({}); restart the daemon/service to apply changes",
+            m.config_path.display(),
+            m.reason
+        );
+    }
     println!("Network:   {} ({})", s.network_name, s.subnet);
     println!(
         "Node:      {} {} [{}]",

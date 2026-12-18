@@ -33,6 +33,7 @@ fn sample_status(peers: Vec<(&str, u64, u64)>) -> DaemonStatus {
         security: p2p_vpn::mesh::SecurityStatus::default(),
         topology: Default::default(),
         federation: Default::default(),
+        config_mismatch: None,
     }
 }
 
@@ -438,6 +439,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
                 requested_at_ms: unix_ms(),
             }],
         },
+        config_mismatch: None,
     };
 
     let mut tracker = ThroughputTracker::default();
@@ -922,4 +924,101 @@ fn window_lifecycle_and_invite_generation_invariants() {
         Some(ServiceAction::Start)
     );
     assert!(!app.service_busy);
+}
+
+#[test]
+fn config_mismatch_and_identity_change_invalidate_invite() {
+    let dir = std::env::temp_dir().join(format!("p2p-vpn-ui-mismatch-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.toml");
+
+    let (tx_cmd, _rx_cmd) = tokio_mpsc::unbounded_channel();
+    let (tx_ev, rx_ev) = std_mpsc::channel();
+    let mut app = VpnApp {
+        config_path: cfg_path,
+        is_default_config: false,
+        explicit_sock: None,
+        last_sock: PathBuf::from("/tmp/nonexistent/daemon.sock"),
+        meshes: profiles::MeshPicker::default(),
+        tx_cmd,
+        rx_ev,
+        cancel: CancellationToken::new(),
+        tab: Tab::Dashboard,
+        setup_mode: SetupMode::Init,
+        peer_view: PeerViewMode::List,
+        status: None,
+        last_error: None,
+        tracker: ThroughputTracker::default(),
+        selected_peer: None,
+        peer_filter: String::new(),
+        local_config: None,
+        local_config_err: None,
+        persisted_peers: Vec::new(),
+        invite: None,
+        invite_loading: false,
+        invite_error: None,
+        invite_gen: 0,
+        init_form: InitForm::default(),
+        join_form: JoinForm::default(),
+        peer_form: PeerForm::default(),
+        firewall_form: security::FirewallRuleForm::default(),
+        toast: None,
+        settings: UiSettings::default(),
+        settings_path: None,
+        applied: None,
+        activity: ActivityLog::default(),
+        show_shortcuts: false,
+        tray_rx: None,
+        desktop: None,
+        tray_handle: None,
+        uri_sock_bound: Arc::new(AtomicBool::new(false)),
+        last_tray_state: None,
+        window_state: WindowLifecycle::Visible,
+        pending_copy_invite: false,
+        merge_token_input: String::new(),
+        service_status: ServiceStatus::default(),
+        service_busy: false,
+        privilege_prompt: None,
+    };
+
+    let (cfg_a, inv_a) = apply_init(&app.config_path, &InitForm::default()).unwrap();
+    let mut status_a = sample_status(vec![]);
+    status_a.network_name = cfg_a.network.name.clone();
+    status_a.endpoint_id = cfg_a.secret_key().unwrap().public().to_string();
+    status_a.local_ip = cfg_a.interface.ip;
+    status_a.subnet = cfg_a.network.subnet;
+
+    app.local_config = Some(cfg_a);
+    app.status = Some(status_a.clone());
+    app.invite = Some(InviteResult {
+        live: true,
+        ..inv_a
+    });
+    assert!(app.config_mismatch().is_none());
+
+    // Overwrite config on disk with a new network identity while daemon still runs old identity.
+    let mut overwrite = InitForm::default();
+    overwrite.force = true;
+    let (cfg_b, _) = apply_init(&app.config_path, &overwrite).unwrap();
+    app.local_config = Some(cfg_b.clone());
+    let mismatch = app.config_mismatch().expect("expected mismatch");
+    assert!(mismatch.contains("endpoint_id"));
+
+    // Once daemon restarts and reports the new identity, cached live invite is invalidated.
+    let mut status_b = status_a;
+    status_b.endpoint_id = cfg_b.secret_key().unwrap().public().to_string();
+    status_b.local_ip = cfg_b.interface.ip;
+    status_b.subnet = cfg_b.network.subnet;
+    tx_ev
+        .send(WorkerEvent::Status {
+            sock: app.last_sock.clone(),
+            status: status_b,
+            at: Instant::now(),
+        })
+        .unwrap();
+    app.drain_events(&egui::Context::default());
+    assert!(app.invite.is_none());
+    assert!(app.config_mismatch().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

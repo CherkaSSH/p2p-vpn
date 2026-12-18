@@ -147,9 +147,20 @@ impl VpnApp {
                                 self.local_config_err = None;
                                 self.meshes.refresh();
                                 self.invalidate_invite();
-                                self.invite = Some(inv);
                                 self.init_form.force = false;
-                                self.notify_ok(msg);
+                                let can_restart_service = self.service_status.active
+                                    && (self.meshes.active.is_none() || cfg!(target_os = "linux"));
+                                if can_restart_service {
+                                    self.notify_ok(msg);
+                                    self.trigger_service_action(ServiceAction::Restart);
+                                } else if self.status.is_some() || self.service_status.active {
+                                    self.notify_err(format!(
+                                        "{msg} — daemon is still running on the old identity; restart it to apply"
+                                    ));
+                                } else {
+                                    self.invite = Some(inv);
+                                    self.notify_ok(msg);
+                                }
                                 self.tab = if self.meshes.active.is_some() {
                                     Tab::Dashboard
                                 } else {
@@ -285,7 +296,18 @@ impl VpnApp {
                                 self.invalidate_invite();
                                 self.join_form.token.clear();
                                 self.join_form.force = false;
-                                self.notify_ok(msg);
+                                let can_restart_service = self.service_status.active
+                                    && (self.meshes.active.is_none() || cfg!(target_os = "linux"));
+                                if can_restart_service {
+                                    self.notify_ok(msg);
+                                    self.trigger_service_action(ServiceAction::Restart);
+                                } else if self.status.is_some() || self.service_status.active {
+                                    self.notify_err(format!(
+                                        "{msg} — daemon is still running on the old identity; restart it to apply"
+                                    ));
+                                } else {
+                                    self.notify_ok(msg);
+                                }
                                 self.tab = Tab::Dashboard;
                             }
                             Err(e) => self.notify_err(e.to_string()),

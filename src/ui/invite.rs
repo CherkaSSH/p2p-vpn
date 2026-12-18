@@ -54,6 +54,8 @@ impl VpnApp {
             return;
         }
 
+        self.show_config_mismatch_banner(ui);
+
         let mut copy_cmd: Option<String> = None;
         show_surface_card(ui, Margin::same(16), |ui| {
             ui.set_width(ui.available_width());

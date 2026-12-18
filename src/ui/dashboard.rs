@@ -238,6 +238,7 @@ impl VpnApp {
         });
 
         ui.add_space(16.0);
+        self.show_config_mismatch_banner(ui);
         self.show_pending_requests_card(ui);
         self.show_pending_merges_card(ui);
 

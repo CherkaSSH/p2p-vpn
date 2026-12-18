@@ -510,6 +510,9 @@ impl TuiApp {
                                 ServiceAction::Restart => s.service_restarted_toast,
                             };
                             self.notify_ok(msg);
+                            if matches!(action, ServiceAction::Start | ServiceAction::Restart) {
+                                self.invalidate_invite();
+                            }
                         }
                         Err(service::ElevationError::Dismissed) => {
                             if let Some(prompt) = &mut self.sudo_prompt {
@@ -1242,11 +1245,22 @@ impl TuiApp {
                     self.server_dirty = false;
                     self.local_config = Some(cfg);
                     self.invalidate_invite();
-                    self.invite = Some(inv);
                     self.init_form.force = false;
-                    self.notify_ok(fill(tr().forms.created_network, &[&name, &subnet]));
+                    let restarting = restart_after && self.service_status.installed;
+                    if restarting || self.status.is_some() || self.service_status.active {
+                        if !restarting {
+                            self.notify_err(
+                                "Config updated; restart the running daemon/service to apply it",
+                            );
+                        } else {
+                            self.notify_ok(fill(tr().forms.created_network, &[&name, &subnet]));
+                        }
+                    } else {
+                        self.invite = Some(inv);
+                        self.notify_ok(fill(tr().forms.created_network, &[&name, &subnet]));
+                    }
                     self.setup_sub = SetupSubTab::ServerConfig;
-                    if restart_after && self.service_status.installed {
+                    if restarting {
                         self.trigger_service_action(ServiceAction::Restart);
                     }
                 }
@@ -1262,9 +1276,16 @@ impl TuiApp {
                     self.invalidate_invite();
                     self.join_form.token.clear();
                     self.join_form.force = false;
-                    self.notify_ok(fill(tr().forms.joined_network, &[&name, &ip]));
+                    let restarting = restart_after && self.service_status.installed;
+                    if !restarting && (self.status.is_some() || self.service_status.active) {
+                        self.notify_err(
+                            "Config updated; restart the running daemon/service to apply it",
+                        );
+                    } else {
+                        self.notify_ok(fill(tr().forms.joined_network, &[&name, &ip]));
+                    }
                     self.setup_sub = SetupSubTab::ServerConfig;
-                    if restart_after && self.service_status.installed {
+                    if restarting {
                         self.trigger_service_action(ServiceAction::Restart);
                     }
                 }

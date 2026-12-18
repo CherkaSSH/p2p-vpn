@@ -402,6 +402,7 @@ mod tests {
             security: p2p_vpn::mesh::SecurityStatus::default(),
             topology: Default::default(),
             federation: Default::default(),
+            config_mismatch: None,
         };
 
         let (tx_cmd, _rx_cmd) = tokio_mpsc::unbounded_channel();

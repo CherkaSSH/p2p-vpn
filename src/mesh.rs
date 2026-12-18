@@ -8,7 +8,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::StreamExt;
@@ -115,6 +115,16 @@ pub struct MeshRuntimeOpts {
     pub alpn_override: Option<Vec<u8>>,
     /// The TUN device, reported in status.
     pub tun: Option<TunInfo>,
+    /// Path to the config file loaded by this daemon, watched for identity drift.
+    pub config_path: Option<PathBuf>,
+}
+
+/// Reported in [`DaemonStatus`] when the on-disk `config.toml` no longer matches
+/// the identity or network parameters the running daemon was started with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ConfigMismatch {
+    pub config_path: PathBuf,
+    pub reason: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -187,6 +197,8 @@ pub struct DaemonStatus {
     pub topology: TopologyStatus,
     #[serde(default)]
     pub federation: FederationStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_mismatch: Option<ConfigMismatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -797,6 +809,38 @@ impl MeshNode {
             ctx.tasks.spawn(ctx.clone().persist_loop(store));
         }
 
+        let config_watch = opts.config_path.map(|path| {
+            let stamp = std::fs::metadata(&path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            Arc::new(Mutex::new(ConfigWatchState {
+                path,
+                running_network_name: config.network.name.clone(),
+                running_endpoint_id: ctx.endpoint.id().to_string(),
+                running_network_secret: network_secret,
+                running_local_ip: config.interface.ip,
+                running_subnet: config.network.subnet,
+                last_stamp: stamp,
+                cached_mismatch: None,
+            }))
+        });
+        if let Some(watch) = config_watch.clone() {
+            let cancel = cancel.clone();
+            ctx.tasks.spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(5));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tick.tick() => {
+                            let _ = check_config_watch(&watch);
+                        }
+                    }
+                }
+            });
+        }
+
         info!(
             id = %ctx.endpoint.id(),
             ip = %config.interface.ip,
@@ -808,6 +852,7 @@ impl MeshNode {
             tun: opts.tun,
             store,
             _mdns: mdns,
+            config_watch,
         })
     }
 }
@@ -2827,12 +2872,101 @@ async fn save_peers(store: &PeerStateStore, registry: &PeerRegistry) {
     }
 }
 
+struct ConfigWatchState {
+    path: PathBuf,
+    running_network_name: String,
+    running_endpoint_id: String,
+    running_network_secret: [u8; 32],
+    running_local_ip: Ipv4Addr,
+    running_subnet: Ipv4Net,
+    last_stamp: Option<(Option<SystemTime>, u64)>,
+    cached_mismatch: Option<ConfigMismatch>,
+}
+
+fn check_config_watch(watch: &Mutex<ConfigWatchState>) -> Option<ConfigMismatch> {
+    let mut state = lock(watch);
+    let stamp = match std::fs::metadata(&state.path) {
+        Ok(m) => Some((m.modified().ok(), m.len())),
+        Err(e) => {
+            state.last_stamp = None;
+            let mismatch = ConfigMismatch {
+                config_path: state.path.clone(),
+                reason: format!("config unreadable: {e}"),
+            };
+            if state.cached_mismatch.as_ref() != Some(&mismatch) {
+                warn!(
+                    path = %state.path.display(),
+                    reason = %mismatch.reason,
+                    "on-disk config differs from running daemon; restart required"
+                );
+                state.cached_mismatch = Some(mismatch.clone());
+            }
+            return Some(mismatch);
+        }
+    };
+    if stamp == state.last_stamp {
+        return state.cached_mismatch.clone();
+    }
+    state.last_stamp = stamp;
+
+    let mismatch = match Config::load(&state.path) {
+        Ok(cfg) => {
+            let mut diffs = Vec::new();
+            match cfg.secret_key() {
+                Ok(sk) if sk.public().to_string() != state.running_endpoint_id => {
+                    diffs.push("endpoint_id");
+                }
+                Err(_) => diffs.push("endpoint_id"),
+                _ => {}
+            }
+            match cfg.network_secret() {
+                Ok(sec) if sec != state.running_network_secret => diffs.push("network_secret"),
+                Err(_) => diffs.push("network_secret"),
+                _ => {}
+            }
+            if cfg.interface.ip != state.running_local_ip {
+                diffs.push("local_ip");
+            }
+            if cfg.network.subnet != state.running_subnet {
+                diffs.push("subnet");
+            }
+            if cfg.network.name != state.running_network_name {
+                diffs.push("network_name");
+            }
+            if diffs.is_empty() {
+                None
+            } else {
+                Some(ConfigMismatch {
+                    config_path: state.path.clone(),
+                    reason: format!("{} changed on disk", diffs.join(", ")),
+                })
+            }
+        }
+        Err(e) => Some(ConfigMismatch {
+            config_path: state.path.clone(),
+            reason: format!("config unreadable: {e}"),
+        }),
+    };
+    if mismatch.is_some() && state.cached_mismatch != mismatch {
+        if let Some(m) = &mismatch {
+            warn!(
+                path = %m.config_path.display(),
+                reason = %m.reason,
+                "on-disk config differs from running daemon; restart required"
+            );
+        }
+    }
+    state.cached_mismatch = mismatch.clone();
+    mismatch
+}
+
 /// Handle to a running mesh node.
 pub struct MeshHandle {
     ctx: Arc<MeshCtx>,
     tun: Option<TunInfo>,
     store: Option<PeerStateStore>,
     _mdns: Option<MdnsAddressLookup>,
+    config_watch: Option<Arc<Mutex<ConfigWatchState>>>,
 }
 
 impl MeshHandle {
@@ -3328,6 +3462,7 @@ impl MeshHandle {
             security: self.security_status(),
             topology,
             federation: self.federation_status(),
+            config_mismatch: self.config_watch.as_deref().and_then(check_config_watch),
         }
     }
 
@@ -3547,5 +3682,66 @@ mod tests {
                 "172.18.0.2:41641".parse::<SocketAddr>().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn config_watch_detects_overwritten_identity() {
+        let dir = std::env::temp_dir().join(format!("p2p-vpn-watch-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        let sk1 = iroh::SecretKey::from_bytes(&[1u8; 32]);
+        let subnet: Ipv4Net = "10.100.0.0/16".parse().unwrap();
+        let cfg1 = Config::new_network(
+            "lab",
+            subnet,
+            &sk1,
+            [2u8; 32],
+            crate::config::NewConfigOpts {
+                ip: Some(Ipv4Addr::new(10, 100, 0, 1)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cfg1.save(&path).unwrap();
+
+        let watch = Mutex::new(ConfigWatchState {
+            path: path.clone(),
+            running_network_name: cfg1.network.name.clone(),
+            running_endpoint_id: sk1.public().to_string(),
+            running_network_secret: cfg1.network_secret().unwrap(),
+            running_local_ip: cfg1.interface.ip,
+            running_subnet: cfg1.network.subnet,
+            last_stamp: None,
+            cached_mismatch: None,
+        });
+        assert!(check_config_watch(&watch).is_none());
+
+        let sk2 = iroh::SecretKey::from_bytes(&[3u8; 32]);
+        let cfg2 = Config::new_network(
+            "lab",
+            subnet,
+            &sk2,
+            [4u8; 32],
+            crate::config::NewConfigOpts {
+                ip: Some(Ipv4Addr::new(10, 100, 0, 2)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cfg2.save(&path).unwrap();
+        // Force a re-check even if the filesystem timestamp has coarse 1s granularity.
+        lock(&watch).last_stamp = None;
+
+        let mismatch = check_config_watch(&watch).expect("expected config mismatch");
+        assert!(mismatch.reason.contains("endpoint_id"));
+        assert!(mismatch.reason.contains("network_secret"));
+        assert!(mismatch.reason.contains("local_ip"));
+
+        cfg1.save(&path).unwrap();
+        lock(&watch).last_stamp = None;
+        assert!(check_config_watch(&watch).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

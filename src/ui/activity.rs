@@ -640,6 +640,7 @@ mod tests {
             security: Default::default(),
             topology: Default::default(),
             federation: Default::default(),
+            config_mismatch: None,
         }
     }
 
