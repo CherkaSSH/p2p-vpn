@@ -487,6 +487,7 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
             lang: i18n::Lang::En,
             theme: theme::ThemeChoice::Obsidian,
             accent: theme::Accent::Auto,
+            connection_effects: true,
             zoom: 1.0,
             notify_peer_events: true,
             close_to_tray: true,
@@ -633,11 +634,15 @@ fn headless_layout_audit_all_views_narrow_and_wide() {
         app.show_shortcuts = false;
     }
 
-    // Verify light themes & non-English languages (RU, DE, ZH) render without overlap.
+    // Check localized layouts across light, dark and Business themes.
     for (label, theme_choice, lang) in [
         ("daylight_ru", theme::ThemeChoice::Daylight, i18n::Lang::Ru),
         ("nord_de", theme::ThemeChoice::Nord, i18n::Lang::De),
         ("latte_zh", theme::ThemeChoice::Latte, i18n::Lang::Zh),
+        ("sakura_uk", theme::ThemeChoice::Sakura, i18n::Lang::Uk),
+        ("nightwave_fr", theme::ThemeChoice::Nightwave, i18n::Lang::Fr),
+        ("evergreen_es", theme::ThemeChoice::Evergreen, i18n::Lang::Es),
+        ("business_en", theme::ThemeChoice::Business, i18n::Lang::En),
     ] {
         app.settings.theme = theme_choice;
         app.settings.lang = lang;

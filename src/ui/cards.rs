@@ -22,6 +22,9 @@ fn fixed_card(
             ui.set_min_height((height - 32.0).max(40.0));
             add_contents(ui, inner_w);
         });
+        if pal().flat {
+            return;
+        }
         let r = card.response.rect;
         ui.painter().rect_filled(
             Rect::from_min_size(Pos2::new(r.left() + 16.0, r.top()), Vec2::new(28.0, 2.0)),

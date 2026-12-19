@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -71,6 +72,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +92,7 @@ import kotlinx.coroutines.delay
 import tech.p2pvpn.R
 import tech.p2pvpn.data.PeerStatus
 import tech.p2pvpn.data.ProfileRecord
+import tech.p2pvpn.data.ThemeStyle
 import tech.p2pvpn.data.TopologyRole
 import tech.p2pvpn.data.VpnPhase
 import tech.p2pvpn.ui.AppUiState
@@ -101,6 +107,7 @@ import tech.p2pvpn.ui.theme.SectionHeading
 import tech.p2pvpn.ui.theme.SegmentedItemSurface
 import tech.p2pvpn.ui.theme.StatusDot
 import tech.p2pvpn.ui.theme.TonalBadge
+import tech.p2pvpn.ui.theme.actionButtonShapes
 import tech.p2pvpn.ui.theme.copyToClipboard
 import tech.p2pvpn.ui.theme.formatBytes
 import tech.p2pvpn.ui.theme.formatDuration
@@ -365,7 +372,7 @@ private fun ConnectionHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                ConnectionEmblem(phase = phase, size = 60.dp)
+                ThemedEmblem(phase, state.themeStyle)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val phaseTitle = when (phase) {
                         VpnPhase.Running -> status?.networkName?.ifBlank { profile?.name } ?: "Connected"
@@ -536,7 +543,7 @@ private fun ConnectionHeroCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
-                        shapes = ButtonDefaults.shapes(),
+                        shapes = actionButtonShapes(),
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = null)
                         Spacer(Modifier.size(ButtonDefaults.IconSpacing))
@@ -563,7 +570,7 @@ private fun ConnectionHeroCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp),
-                            shapes = ButtonDefaults.shapes(),
+                            shapes = actionButtonShapes(),
                         ) {
                             Icon(Icons.Rounded.Link, contentDescription = null)
                             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
@@ -578,7 +585,7 @@ private fun ConnectionHeroCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
-                                shapes = ButtonDefaults.shapes(),
+                                shapes = actionButtonShapes(),
                             ) {
                                 Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -589,7 +596,7 @@ private fun ConnectionHeroCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
-                                shapes = ButtonDefaults.shapes(),
+                                shapes = actionButtonShapes(),
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -610,7 +617,7 @@ private fun ConnectionHeroCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
-                        shapes = ButtonDefaults.shapes(),
+                        shapes = actionButtonShapes(),
                     ) {
                         Text(if (profile.imported) "Import invite again" else "Finish profile setup")
                     }
@@ -622,7 +629,7 @@ private fun ConnectionHeroCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 54.dp),
-                        shapes = ButtonDefaults.shapes(),
+                        shapes = actionButtonShapes(),
                     ) {
                         Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null)
                         Spacer(Modifier.size(ButtonDefaults.IconSpacing))
@@ -635,6 +642,51 @@ private fun ConnectionHeroCard(
             }
         }
     }
+}
+
+@Composable
+private fun ThemedEmblem(phase: VpnPhase, theme: ThemeStyle) {
+    if (theme != ThemeStyle.Sakura && theme != ThemeStyle.Nightwave) {
+        ConnectionEmblem(phase = phase, size = 60.dp)
+        return
+    }
+    val running = phase == VpnPhase.Running
+    val progress by animateFloatAsState(
+        targetValue = if (running) 1f else 0f,
+        animationSpec = tween(durationMillis = if (running) 750 else 0),
+        label = "connectionEffect",
+    )
+    val petals = theme == ThemeStyle.Sakura
+    val colors = MaterialTheme.colorScheme
+    ConnectionEmblem(
+        phase = phase,
+        size = 60.dp,
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            val t = progress
+            if (!running || t <= 0f || t >= 1f) return@drawWithContent
+            val radius = 6.dp.toPx() * kotlin.math.sin(Math.PI * t).toFloat()
+            for (i in 0..5) {
+                val angle = (i + 0.5) * Math.PI / 3
+                val drift = if (petals) 16.dp.toPx() * (t - 0.5f) else -6.dp.toPx() * t
+                val pos = center + Offset(
+                    kotlin.math.cos(angle).toFloat() * 35.dp.toPx(),
+                    kotlin.math.sin(angle).toFloat() * 35.dp.toPx() + drift,
+                )
+                val color = if (i % 2 == 0) colors.primary else colors.secondary
+                if (petals) {
+                    rotate(i * 35f + t * 160f, pivot = pos) {
+                        drawOval(color, pos - Offset(radius, radius / 2), Size(radius * 2, radius))
+                    }
+                } else {
+                    val dx = Offset(radius, 0f)
+                    val dy = Offset(0f, radius)
+                    drawLine(color, pos - dx, pos + dx, radius / 3)
+                    drawLine(color, pos - dy, pos + dy, radius / 3)
+                }
+            }
+        },
+    )
 }
 
 @Composable

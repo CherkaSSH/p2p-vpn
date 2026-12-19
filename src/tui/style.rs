@@ -100,11 +100,19 @@ impl TuiPalette {
         Style::default().bg(self.bg_card).fg(self.text_primary)
     }
 
-    /// Rounded surface card matching the desktop GUI's `card_frame`.
+    fn border_type(&self) -> BorderType {
+        if self.raw.flat {
+            BorderType::Plain
+        } else {
+            BorderType::Rounded
+        }
+    }
+
+    /// Surface card matching the desktop GUI.
     pub(super) fn card_block<'a>(&self, title: impl Into<Line<'a>>) -> Block<'a> {
         Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_type(self.border_type())
             .border_style(Style::default().fg(self.border_hairline).bg(self.bg_card))
             .style(self.card_style())
             .padding(Padding::horizontal(1))
@@ -114,7 +122,7 @@ impl TuiPalette {
     /// Rounded KPI card with a small colored accent notch (`━━`) on the top edge, matching GUI cards.
     pub(super) fn kpi_block<'a>(&self, title: &'a str, tone: Color32) -> Block<'a> {
         let title_line = Line::from(vec![
-            Span::styled(" ━━ ", Style::default().fg(rgb(tone))),
+            Span::styled(if self.raw.flat { " " } else { " ━━ " }, Style::default().fg(rgb(tone))),
             Span::styled(
                 title.to_uppercase(),
                 Style::default()
@@ -130,7 +138,7 @@ impl TuiPalette {
     pub(super) fn modal_block<'a>(&self, title: impl Into<Line<'a>>) -> Block<'a> {
         Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_type(self.border_type())
             .border_style(Style::default().fg(self.border_strong).bg(self.bg_card))
             .style(self.card_style())
             .padding(Padding::new(2, 2, 1, 1))

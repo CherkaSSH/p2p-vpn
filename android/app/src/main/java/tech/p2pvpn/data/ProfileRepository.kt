@@ -270,6 +270,12 @@ class ProfileRepository(private val appContext: Context) {
         prefs.edit().putInt(KEY_THEME, mode.prefValue).apply()
     }
 
+    fun getThemeStyle(): ThemeStyle = ThemeStyle.fromPref(prefs.getInt(KEY_THEME_STYLE, 0))
+
+    fun setThemeStyle(style: ThemeStyle) {
+        prefs.edit().putInt(KEY_THEME_STYLE, style.prefValue).apply()
+    }
+
     fun isDynamicColor(): Boolean = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
 
     fun setDynamicColor(enabled: Boolean) {
@@ -305,6 +311,7 @@ class ProfileRepository(private val appContext: Context) {
         const val KEY_PROFILES = "profiles"
         const val KEY_SELECTED = "selected"
         const val KEY_THEME = "theme"
+        const val KEY_THEME_STYLE = "themeStyle"
         const val KEY_DYNAMIC_COLOR = "dynamicColor"
         const val KEY_CHECK_UPDATES = "checkUpdates"
         const val KEY_HOSTNAME = "hostname"

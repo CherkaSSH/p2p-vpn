@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
@@ -34,9 +37,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,15 +80,39 @@ fun copyToClipboard(
     cm.setPrimaryClip(clip)
 }
 
-/** Expressive shape token for segmented grouped list cards (top / middle / bottom / single). */
+@Composable
 fun segmentedCardShape(index: Int, count: Int): Shape {
-    val outer = 20.dp
-    val inner = 4.dp
+    val outer = MaterialTheme.shapes.large
+    val inner = CornerSize(4.dp)
     return when {
-        count <= 1 -> RoundedCornerShape(outer)
-        index == 0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
-        index == count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
+        count <= 1 -> outer
+        index == 0 -> outer.copy(bottomStart = inner, bottomEnd = inner)
+        index == count - 1 -> outer.copy(topStart = inner, topEnd = inner)
         else -> RoundedCornerShape(inner)
+    }
+}
+
+@Composable
+internal fun pillShape(): Shape =
+    if (LocalBusinessMode.current) MaterialTheme.shapes.small else CircleShape
+
+@Composable
+internal fun actionButtonShapes() = if (LocalBusinessMode.current) {
+    val shape = MaterialTheme.shapes.medium
+    ButtonDefaults.shapes(shape = shape, pressedShape = shape)
+} else {
+    ButtonDefaults.shapes()
+}
+
+@Composable
+internal fun AppLoadingIndicator(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    if (LocalBusinessMode.current) {
+        CircularProgressIndicator(modifier = modifier, color = color)
+    } else {
+        LoadingIndicator(modifier = modifier, color = color)
     }
 }
 
@@ -126,7 +155,7 @@ fun TonalBadge(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(100),
+        shape = pillShape(),
         color = containerColor,
         contentColor = contentColor,
     ) {
@@ -169,16 +198,17 @@ fun CopyableAddressPill(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val shape = pillShape()
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(100))
+            .clip(shape)
             .defaultMinSize(minHeight = 40.dp)
             .clickable(role = Role.Button, onClickLabel = "Copy $copyLabel") {
                 copyToClipboard(context, copyLabel, copyValue, sensitive = sensitive)
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCopied(if (copyValue == value) "Copied $value" else "Copied $copyLabel")
             },
-        shape = RoundedCornerShape(100),
+        shape = shape,
         color = containerColor,
         contentColor = contentColor,
     ) {
@@ -206,7 +236,6 @@ fun CopyableAddressPill(
     }
 }
 
-/** Expressive status emblem using Material 3 Expressive Cookie9Sided / Square shapes + LoadingIndicator. */
 @Composable
 fun ConnectionEmblem(
     phase: VpnPhase,
@@ -224,9 +253,10 @@ fun ConnectionEmblem(
         label = "emblemContainer",
     )
 
-    val shape = when (phase) {
-        VpnPhase.Running -> MaterialShapes.Cookie9Sided.toShape()
-        VpnPhase.Failed -> MaterialShapes.SoftBurst.toShape()
+    val shape = when {
+        LocalBusinessMode.current -> MaterialTheme.shapes.large
+        phase == VpnPhase.Running -> MaterialShapes.Cookie9Sided.toShape()
+        phase == VpnPhase.Failed -> MaterialShapes.SoftBurst.toShape()
         else -> MaterialShapes.Square.toShape()
     }
 
@@ -238,7 +268,7 @@ fun ConnectionEmblem(
         contentAlignment = Alignment.Center,
     ) {
         if (phase.isBusy) {
-            LoadingIndicator(
+            AppLoadingIndicator(
                 modifier = Modifier.size(size * 0.65f),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -268,6 +298,12 @@ fun <T> ExpressiveSegmentedRow(
     modifier: Modifier = Modifier,
     badgeCount: ((T) -> Int)? = null,
 ) {
+    val businessShapes = if (LocalBusinessMode.current) {
+        val shape = MaterialTheme.shapes.small
+        remember(shape) { ToggleButtonShapes(shape, shape, shape) }
+    } else {
+        null
+    }
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -282,6 +318,7 @@ fun <T> ExpressiveSegmentedRow(
                     .weight(1f)
                     .defaultMinSize(minHeight = 44.dp),
                 shapes = when {
+                    businessShapes != null -> businessShapes
                     options.size == 1 -> ToggleButtonDefaults.shapesFor(ToggleButtonDefaults.size)
                     index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                     index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()

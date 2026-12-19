@@ -422,6 +422,9 @@ impl VpnApp {
                 WorkerEvent::Status { sock, status, at } => {
                     self.last_sock = sock;
                     let came_online = self.status.is_none();
+                    if came_online && self.window_state.is_visible() {
+                        self.settings.start_connection_effect(ctx);
+                    }
                     let identity_changed = self.status.as_ref().is_some_and(|prev| {
                         prev.endpoint_id != status.endpoint_id
                             || prev.local_ip != status.local_ip
@@ -872,25 +875,27 @@ impl VpnApp {
                 } else {
                     (p.accent, t.status_unconfigured, t.unconfigured_hint)
                 };
-                let wash_rect = Rect::from_min_size(
-                    Pos2::new(
-                        ui.max_rect().left() - 12.0,
-                        ui.max_rect().top() - f32::from(top_margin),
-                    ),
-                    Vec2::new(sidebar_w, 96.0 + f32::from(top_margin - 16)),
-                );
-                paint_vertical_gradient(
-                    ui.painter(),
-                    wash_rect,
-                    theme::alpha(wash_color, if p.dark { 24 } else { 30 }),
-                    Color32::TRANSPARENT,
-                );
+                if !p.flat {
+                    let wash_rect = Rect::from_min_size(
+                        Pos2::new(
+                            ui.max_rect().left() - 12.0,
+                            ui.max_rect().top() - f32::from(top_margin),
+                        ),
+                        Vec2::new(sidebar_w, 96.0 + f32::from(top_margin - 16)),
+                    );
+                    paint_vertical_gradient(
+                        ui.painter(),
+                        wash_rect,
+                        theme::alpha(wash_color, if p.dark { 24 } else { 30 }),
+                        Color32::TRANSPARENT,
+                    );
+                }
 
                 let mut switch = None;
                 if compact {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let brand = ui.vertical_centered(|ui| {
-                        paint_brand_emblem(ui, 30.0, self.status.is_some());
+                        self.sidebar_emblem(ui);
                     }).response.interact(Sense::click());
                     ui.painter().circle_filled(brand.rect.center() + Vec2::splat(12.0), 5.0, p.bg_sidebar);
                     ui.painter().circle_filled(brand.rect.center() + Vec2::splat(12.0), 3.5, wash_color);
@@ -932,7 +937,7 @@ impl VpnApp {
                 } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    paint_brand_emblem(ui, 30.0, self.status.is_some());
+                    self.sidebar_emblem(ui);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(semibold("p2p-vpn", 16.0).color(p.text_primary));
@@ -955,7 +960,7 @@ impl VpnApp {
                         1.0,
                         theme::alpha(dot_color, if p.dark { 62 } else { 90 }),
                     ))
-                    .corner_radius(CornerRadius::same(9))
+                    .corner_radius(p.corners(9))
                     .inner_margin(Margin::symmetric(11, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1070,7 +1075,7 @@ impl VpnApp {
                     Frame::new()
                         .fill(p.bg_card)
                         .stroke(Stroke::new(1.0, p.border_hairline))
-                        .corner_radius(CornerRadius::same(9))
+                        .corner_radius(p.corners(9))
                         .inner_margin(Margin::symmetric(11, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1247,7 +1252,7 @@ impl VpnApp {
                 Frame::new()
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.0, p.border_strong))
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(p.corners(12))
                     .inner_margin(Margin::same(18))
                     .shadow(egui::Shadow {
                         offset: [0, 10],
@@ -1352,7 +1357,7 @@ impl VpnApp {
                 Frame::new()
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.0, p.border_strong))
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(p.corners(12))
                     .inner_margin(Margin::same(18))
                     .shadow(egui::Shadow {
                         offset: [0, 12],
@@ -1579,7 +1584,7 @@ impl VpnApp {
                 Frame::new()
                     .fill(bg)
                     .stroke(Stroke::new(1.0, border))
-                    .corner_radius(CornerRadius::same(9))
+                    .corner_radius(p.corners(9))
                     .inner_margin(Margin::symmetric(14, 9))
                     .shadow(egui::Shadow {
                         offset: [0, 6],

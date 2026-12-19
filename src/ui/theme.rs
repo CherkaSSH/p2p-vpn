@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    pub flat: bool,
     pub bg_canvas: Color32,
     pub bg_sidebar: Color32,
     pub bg_card: Color32,
@@ -46,10 +47,14 @@ pub enum ThemeChoice {
     HighContrast,
     Daylight,
     Latte,
+    Evergreen,
+    Sakura,
+    Nightwave,
+    Business,
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 7] = [
+    pub const ALL: [ThemeChoice; 11] = [
         Self::System,
         Self::Obsidian,
         Self::Nord,
@@ -57,7 +62,32 @@ impl ThemeChoice {
         Self::HighContrast,
         Self::Daylight,
         Self::Latte,
+        Self::Evergreen,
+        Self::Sakura,
+        Self::Nightwave,
+        Self::Business,
     ];
+
+    pub(super) fn has_connection_effect(self) -> bool {
+        matches!(self, Self::Sakura | Self::Nightwave)
+    }
+
+    pub fn label(self) -> &'static str {
+        let s = &super::tr().settings;
+        match self {
+            Self::System => s.theme_system,
+            Self::Obsidian => s.theme_obsidian,
+            Self::Nord => s.theme_nord,
+            Self::Mocha => s.theme_mocha,
+            Self::HighContrast => s.theme_high_contrast,
+            Self::Daylight => s.theme_daylight,
+            Self::Latte => s.theme_latte,
+            Self::Evergreen => s.theme_evergreen,
+            Self::Sakura => s.theme_sakura,
+            Self::Nightwave => s.theme_nightwave,
+            Self::Business => s.theme_business,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +136,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 
 pub const OBSIDIAN: Palette = Palette {
     dark: true,
+    flat: false,
     bg_canvas: rgb(11, 13, 19),
     bg_sidebar: rgb(15, 18, 26),
     bg_card: rgb(20, 24, 34),
@@ -134,6 +165,7 @@ pub const OBSIDIAN: Palette = Palette {
 
 const NORD: Palette = Palette {
     dark: true,
+    flat: false,
     bg_canvas: rgb(40, 44, 54),
     bg_sidebar: rgb(46, 52, 64),
     bg_card: rgb(46, 52, 64),
@@ -162,6 +194,7 @@ const NORD: Palette = Palette {
 
 const MOCHA: Palette = Palette {
     dark: true,
+    flat: false,
     bg_canvas: rgb(17, 17, 27),
     bg_sidebar: rgb(24, 24, 37),
     bg_card: rgb(30, 30, 46),
@@ -190,6 +223,7 @@ const MOCHA: Palette = Palette {
 
 const HIGH_CONTRAST: Palette = Palette {
     dark: true,
+    flat: false,
     bg_canvas: rgb(0, 0, 0),
     bg_sidebar: rgb(8, 8, 8),
     bg_card: rgb(14, 14, 16),
@@ -218,6 +252,7 @@ const HIGH_CONTRAST: Palette = Palette {
 
 const DAYLIGHT: Palette = Palette {
     dark: false,
+    flat: false,
     bg_canvas: rgb(243, 245, 249),
     bg_sidebar: rgb(236, 239, 245),
     bg_card: rgb(255, 255, 255),
@@ -246,6 +281,7 @@ const DAYLIGHT: Palette = Palette {
 
 const LATTE: Palette = Palette {
     dark: false,
+    flat: false,
     bg_canvas: rgb(239, 241, 245),
     bg_sidebar: rgb(230, 233, 239),
     bg_card: rgb(249, 250, 252),
@@ -272,7 +308,137 @@ const LATTE: Palette = Palette {
     shadow: Color32::from_rgba_premultiplied(0, 0, 0, 24),
 };
 
-/// Base palette for a concrete (non-System) theme.
+const EVERGREEN: Palette = Palette {
+    bg_canvas: rgb(12, 25, 23),
+    bg_sidebar: rgb(16, 33, 30),
+    bg_card: rgb(22, 42, 38),
+    bg_card_hover: rgb(28, 52, 46),
+    bg_card_active: rgb(33, 65, 53),
+    bg_input: rgb(13, 30, 26),
+    bg_raised: rgb(31, 55, 49),
+    bg_raised_hover: rgb(40, 67, 59),
+    border_hairline: rgb(43, 69, 61),
+    border_strong: rgb(77, 109, 96),
+    text_primary: rgb(232, 247, 235),
+    text_secondary: rgb(184, 209, 195),
+    text_muted: rgb(156, 185, 171),
+    accent: rgb(147, 234, 178),
+    on_accent: rgb(9, 41, 28),
+    sky: rgb(105, 212, 225),
+    violet: rgb(196, 180, 246),
+    green: rgb(175, 226, 112),
+    amber: rgb(251, 196, 110),
+    red: rgb(255, 142, 128),
+    grid: rgb(33, 54, 48),
+    ..OBSIDIAN
+};
+
+const SAKURA: Palette = Palette {
+    bg_canvas: rgb(255, 245, 245),
+    bg_sidebar: rgb(251, 231, 236),
+    bg_card: rgb(255, 252, 249),
+    bg_card_hover: rgb(255, 241, 242),
+    bg_card_active: rgb(252, 223, 233),
+    bg_input: rgb(255, 247, 245),
+    bg_raised: rgb(251, 236, 238),
+    bg_raised_hover: rgb(246, 220, 228),
+    border_hairline: rgb(236, 211, 218),
+    border_strong: rgb(200, 156, 173),
+    text_primary: rgb(62, 33, 52),
+    text_secondary: rgb(100, 64, 82),
+    text_muted: rgb(120, 81, 99),
+    text_strong: rgb(48, 16, 38),
+    accent: rgb(166, 35, 91),
+    sky: rgb(24, 96, 142),
+    violet: rgb(116, 62, 157),
+    green: rgb(12, 100, 79),
+    amber: rgb(140, 70, 9),
+    red: rgb(177, 32, 38),
+    grid: rgb(245, 224, 230),
+    ..DAYLIGHT
+};
+
+const NIGHTWAVE: Palette = Palette {
+    bg_canvas: rgb(16, 15, 40),
+    bg_sidebar: rgb(22, 22, 53),
+    bg_card: rgb(30, 29, 66),
+    bg_card_hover: rgb(39, 38, 81),
+    bg_card_active: rgb(43, 59, 96),
+    bg_input: rgb(19, 18, 46),
+    bg_raised: rgb(42, 40, 83),
+    bg_raised_hover: rgb(54, 53, 102),
+    border_hairline: rgb(61, 58, 106),
+    border_strong: rgb(99, 95, 155),
+    text_primary: rgb(238, 238, 255),
+    text_secondary: rgb(200, 198, 237),
+    text_muted: rgb(171, 169, 213),
+    accent: rgb(118, 228, 255),
+    on_accent: rgb(15, 22, 56),
+    sky: rgb(133, 186, 255),
+    violet: rgb(206, 163, 255),
+    green: rgb(96, 235, 187),
+    amber: rgb(255, 199, 110),
+    red: rgb(255, 137, 171),
+    grid: rgb(46, 44, 87),
+    ..OBSIDIAN
+};
+
+const BUSINESS_LIGHT: Palette = Palette {
+    flat: true,
+    bg_canvas: rgb(242, 245, 248),
+    bg_sidebar: rgb(231, 236, 242),
+    bg_card_hover: rgb(240, 244, 249),
+    bg_card_active: rgb(220, 232, 245),
+    bg_input: rgb(250, 251, 253),
+    bg_raised: rgb(237, 241, 246),
+    bg_raised_hover: rgb(224, 232, 240),
+    border_hairline: rgb(201, 210, 221),
+    border_strong: rgb(145, 161, 181),
+    text_primary: rgb(25, 40, 59),
+    text_secondary: rgb(58, 74, 94),
+    text_muted: rgb(78, 95, 115),
+    accent: rgb(25, 76, 134),
+    sky: rgb(14, 92, 130),
+    violet: rgb(85, 67, 137),
+    green: rgb(13, 102, 69),
+    amber: rgb(131, 73, 4),
+    red: rgb(166, 34, 43),
+    grid: rgb(226, 232, 239),
+    ..DAYLIGHT
+};
+
+const BUSINESS_DARK: Palette = Palette {
+    flat: true,
+    bg_canvas: rgb(20, 26, 34),
+    bg_sidebar: rgb(26, 33, 43),
+    bg_card: rgb(33, 41, 52),
+    bg_card_hover: rgb(40, 50, 63),
+    bg_card_active: rgb(45, 65, 88),
+    bg_input: rgb(23, 30, 40),
+    bg_raised: rgb(42, 53, 66),
+    bg_raised_hover: rgb(53, 66, 82),
+    border_hairline: rgb(60, 74, 91),
+    border_strong: rgb(95, 113, 134),
+    text_primary: rgb(239, 244, 249),
+    text_secondary: rgb(192, 204, 219),
+    text_muted: rgb(165, 181, 200),
+    accent: rgb(152, 196, 245),
+    sky: rgb(131, 199, 223),
+    violet: rgb(185, 172, 233),
+    green: rgb(110, 211, 169),
+    amber: rgb(238, 190, 113),
+    red: rgb(252, 143, 143),
+    grid: rgb(46, 57, 70),
+    highlight: Color32::TRANSPARENT,
+    ..OBSIDIAN
+};
+
+impl Palette {
+    pub(super) fn corners(&self, radius: u8) -> CornerRadius {
+        CornerRadius::same(if self.flat { 4 } else { radius })
+    }
+}
+
 fn base(choice: ThemeChoice, system_dark: bool) -> Palette {
     match choice {
         ThemeChoice::System if system_dark => OBSIDIAN,
@@ -283,10 +449,15 @@ fn base(choice: ThemeChoice, system_dark: bool) -> Palette {
         ThemeChoice::HighContrast => HIGH_CONTRAST,
         ThemeChoice::Daylight => DAYLIGHT,
         ThemeChoice::Latte => LATTE,
+        ThemeChoice::Evergreen => EVERGREEN,
+        ThemeChoice::Sakura => SAKURA,
+        ThemeChoice::Nightwave => NIGHTWAVE,
+        ThemeChoice::Business if system_dark => BUSINESS_DARK,
+        ThemeChoice::Business => BUSINESS_LIGHT,
     }
 }
 
-/// Resolves the palette for a theme + accent; `system_dark` drives [`ThemeChoice::System`].
+/// System and Business track the desktop's light/dark preference.
 pub fn palette(choice: ThemeChoice, accent: Accent, system_dark: bool) -> Palette {
     let mut p = base(choice, system_dark);
     if let Some(a) = accent.color(p.dark) {
@@ -338,10 +509,17 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     };
     v.panel_fill = p.bg_canvas;
     v.window_fill = p.bg_card;
+    v.window_corner_radius = p.corners(10);
+    v.window_shadow.color = p.shadow;
+    v.popup_shadow.color = p.shadow;
+    v.warn_fg_color = p.amber;
+    v.error_fg_color = p.red;
     v.window_stroke = Stroke::new(1.0, p.border_hairline);
     v.extreme_bg_color = p.bg_input;
     v.faint_bg_color = p.bg_card_hover;
     v.override_text_color = Some(p.text_primary);
+    v.weak_text_color = Some(p.text_muted);
+    v.menu_corner_radius = p.corners(7);
     v.hyperlink_color = p.accent;
     v.selection.bg_fill = alpha(p.accent, 58);
     v.selection.stroke = Stroke::new(1.0, p.accent);
@@ -349,7 +527,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.bg_card;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border_hairline);
-    w.noninteractive.corner_radius = CornerRadius::same(8);
+    w.noninteractive.corner_radius = p.corners(8);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
     for (state, fill, stroke, fg) in [
         (&mut w.inactive, p.bg_raised, p.border_hairline, p.text_primary),
@@ -364,7 +542,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0, stroke);
-        state.corner_radius = CornerRadius::same(7);
+        state.corner_radius = p.corners(7);
         state.fg_stroke = Stroke::new(1.0, fg);
     }
     w.open = w.active;

@@ -14,14 +14,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import tech.p2pvpn.data.ThemeMode
 import tech.p2pvpn.ui.AppViewModel
 import tech.p2pvpn.ui.P2pVpnApp
 import tech.p2pvpn.ui.theme.P2pVpnTheme
+import tech.p2pvpn.ui.theme.isDark
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -62,12 +61,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val systemDark = isSystemInDarkTheme()
-            val darkTheme = when (state.themeMode) {
-                ThemeMode.System -> systemDark
-                ThemeMode.Light -> false
-                ThemeMode.Dark -> true
-            }
+            val darkTheme = state.themeMode.isDark()
 
             LaunchedEffect(darkTheme) {
                 val style = if (darkTheme) {
@@ -82,7 +76,8 @@ class MainActivity : ComponentActivity() {
             }
 
             P2pVpnTheme(
-                themeMode = state.themeMode,
+                darkTheme = darkTheme,
+                themeStyle = state.themeStyle,
                 dynamicColor = state.dynamicColor,
             ) {
                 P2pVpnApp(

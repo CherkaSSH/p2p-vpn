@@ -7,7 +7,9 @@
 
 ## Color System (`ui/theme/Color.kt`)
 
-Uses the phone's Android 12+ Material You Dynamic Color (`dynamicLightColorScheme` / `dynamicDarkColorScheme`) by default so the app automatically adopts the user's system theme and accent color. Falls back to the static `p2p-vpn` brand palette (anchored in the `#40E2AC` mint / `#101E2B` deep slate mark) on Android 8–11 or when Dynamic Color is toggled off in Settings.
+**Settings → Appearance** separates brightness (System, Light, Dark) from theme. Default uses Material You Dynamic Color on Android 12+ and the static brand palette below on earlier versions or when Dynamic Color is off. Switching themes preserves the Dynamic Color preference.
+
+Sakura pairs rose with plum, Nightwave pairs indigo with cyan, Evergreen pairs forest green with mint, and Business pairs slate with blue. Each has light and dark surfaces. Direct, relay, and error colors keep their meanings across themes.
 
 | Role | Daylight (Light) | Obsidian (Dark) | Usage |
 | --- | --- | --- | --- |
@@ -31,8 +33,9 @@ Uses the phone's Android 12+ Material You Dynamic Color (`dynamicLightColorSchem
 
 ## Shape & Motion (`ui/theme/Theme.kt`, `ui/theme/Components.kt`)
 
-- `MaterialExpressiveTheme` with `MotionScheme.expressive()`.
-- Shape scale: `extraSmall = 8dp`, `small = 12dp`, `medium = 16dp`, `large = 20dp`, `largeIncreased = 24dp`, `extraLarge = 28dp`, `extraLargeIncreased = 32dp`.
+- `MaterialExpressiveTheme` uses expressive motion by default. Business uses standard motion and a tighter 2–16dp corner scale.
+- Sakura and Nightwave briefly show petals or stars around the connection emblem when the VPN connects. Respect Android's Remove animations setting.
+- Default shape scale: `extraSmall = 8dp`, `small = 12dp`, `medium = 16dp`, `large = 20dp`, `largeIncreased = 24dp`, `extraLarge = 28dp`, `extraLargeIncreased = 32dp`.
 - Segmented grouped lists (`segmentedCardShape`): `20dp` outer corners, `4dp` inner corners, `4dp` item spacing; never nested cards.
 - Status emblem (`ConnectionEmblem`): `MaterialShapes.Square` when idle, `LoadingIndicator` when connecting/disconnecting, `MaterialShapes.Cookie9Sided` with `onPrimary` tint when active, `MaterialShapes.SoftBurst` on error.
 

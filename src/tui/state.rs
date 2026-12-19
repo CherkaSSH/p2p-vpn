@@ -613,6 +613,7 @@ impl TuiApp {
             "lang": self.settings.lang,
             "theme": self.settings.theme,
             "accent": self.settings.accent,
+            "connection_effects": self.settings.connection_effects,
             "config_path": self.config_path,
             "socket_path": self.last_sock,
             "daemon_online": self.status.is_some(),

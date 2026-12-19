@@ -27,6 +27,7 @@ import tech.p2pvpn.data.ProfileConfigSummary
 import tech.p2pvpn.data.ProfileRecord
 import tech.p2pvpn.data.ProfileRepository
 import tech.p2pvpn.data.ThemeMode
+import tech.p2pvpn.data.ThemeStyle
 import tech.p2pvpn.data.TopologyConfig
 import tech.p2pvpn.data.UpdateChecker
 import tech.p2pvpn.data.UpdateInfo
@@ -87,6 +88,7 @@ data class AppUiState(
     val attemptedProfileId: String? = null,
     val pendingSwitchProfileId: String? = null,
     val themeMode: ThemeMode = ThemeMode.System,
+    val themeStyle: ThemeStyle = ThemeStyle.Default,
     val dynamicColor: Boolean = true,
     val defaultHostname: String = "android",
     val excludedApps: Set<String> = emptySet(),
@@ -178,6 +180,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     selectedId = selectedId,
                     config = cfg,
                     theme = repo.getThemeMode(),
+                    themeStyle = repo.getThemeStyle(),
                     dynamicColor = repo.isDynamicColor(),
                     checkUpdates = repo.isCheckUpdates(),
                     hostname = repo.getDefaultHostname(),
@@ -191,6 +194,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     selectedConfig = loaded.config,
                     attemptedProfileId = cur.attemptedProfileId ?: loaded.selectedId,
                     themeMode = loaded.theme,
+                    themeStyle = loaded.themeStyle,
                     dynamicColor = loaded.dynamicColor,
                     checkUpdates = loaded.checkUpdates,
                     defaultHostname = loaded.hostname,
@@ -640,6 +644,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(themeMode = mode) }
     }
 
+    fun setThemeStyle(style: ThemeStyle) {
+        repo.setThemeStyle(style)
+        _uiState.update { it.copy(themeStyle = style) }
+    }
+
     fun setDynamicColor(enabled: Boolean) {
         repo.setDynamicColor(enabled)
         _uiState.update { it.copy(dynamicColor = enabled) }
@@ -718,6 +727,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val selectedId: String?,
         val config: ProfileConfigSummary?,
         val theme: ThemeMode,
+        val themeStyle: ThemeStyle,
         val dynamicColor: Boolean,
         val checkUpdates: Boolean,
         val hostname: String,

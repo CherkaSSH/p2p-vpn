@@ -24,6 +24,8 @@ Peer-to-peer Layer 3 mesh VPN built on [iroh](https://iroh.computer/) QUIC. Conn
 
 Keep invite tokens private. They contain the network secret.
 
+Choose a theme in **Settings → Appearance** on desktop or Android. **Business** uses slate and blue with no decorative motion. **Evergreen** uses forest green and mint. **Sakura** and **Nightwave** briefly show petals or stars when the VPN connects. Desktop and terminal share the same saved theme. The terminal uses colors only.
+
 ### CLI / headless server
 
 ```sh

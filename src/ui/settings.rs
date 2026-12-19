@@ -13,6 +13,7 @@ pub(crate) struct UiSettings {
     pub(crate) lang: Lang,
     pub(crate) theme: ThemeChoice,
     pub(crate) accent: Accent,
+    pub(crate) connection_effects: bool,
     pub(crate) zoom: f32,
     /// Toast when a peer connects or disconnects.
     pub(crate) notify_peer_events: bool,
@@ -28,6 +29,7 @@ impl Default for UiSettings {
             lang: Lang::from_env(),
             theme: ThemeChoice::System,
             accent: Accent::Auto,
+            connection_effects: true,
             zoom: 1.0,
             notify_peer_events: true,
             close_to_tray: true,
@@ -252,9 +254,31 @@ impl VpnApp {
             && t != self.settings.theme
         {
             self.settings.theme = t;
+            self.settings.start_connection_effect(ui.ctx());
             self.save_settings();
         }
         ui.add_space(14.0);
+
+        if self.settings.theme == ThemeChoice::Business {
+            ui.label(body_text(s.business_hint, 12.0).color(pal().text_secondary));
+            ui.add_space(6.0);
+        } else if self.settings.theme.has_connection_effect() {
+            let animate = &mut self.settings.connection_effects;
+            let mut changed = false;
+            text_with_control(
+                ui,
+                TOGGLE_SIZE.x,
+                |ui| {
+                    ui.label(body_text(s.connection_effects, 12.5).color(pal().text_primary));
+                },
+                |ui| changed = toggle_switch(ui, animate, s.connection_effects).changed(),
+            );
+            if changed {
+                self.settings.start_connection_effect(ui.ctx());
+                self.save_settings();
+            }
+            ui.add_space(6.0);
+        }
 
         section_label(ui, s.accent);
         let dark = pal().dark;
@@ -661,6 +685,7 @@ impl VpnApp {
             "lang": s.lang,
             "theme": s.theme,
             "accent": s.accent,
+            "connection_effects": s.connection_effects,
             "zoom": s.zoom,
             "config_path": config_path,
             "socket_path": socket_path,
@@ -679,19 +704,6 @@ impl VpnApp {
 
 const BUTTON_PAD_X: f32 = 28.0;
 const TOGGLE_SIZE: Vec2 = Vec2::new(36.0, 20.0);
-
-fn theme_name(t: ThemeChoice) -> &'static str {
-    let s = &tr().settings;
-    match t {
-        ThemeChoice::System => s.theme_system,
-        ThemeChoice::Obsidian => s.theme_obsidian,
-        ThemeChoice::Nord => s.theme_nord,
-        ThemeChoice::Mocha => s.theme_mocha,
-        ThemeChoice::HighContrast => s.theme_high_contrast,
-        ThemeChoice::Daylight => s.theme_daylight,
-        ThemeChoice::Latte => s.theme_latte,
-    }
-}
 
 fn accent_name(a: Accent) -> &'static str {
     let s = &tr().settings;
@@ -865,11 +877,10 @@ fn theme_gallery(
     const GAP: f32 = 10.0;
     const MIN_W: f32 = 92.0;
     let w = ui.available_width();
-    // One row when wide, else 4 + 3 (or narrower) so rows stay balanced.
-    let cols = [7usize, 4, 3, 2]
-        .into_iter()
-        .find(|&c| c as f32 * MIN_W + (c - 1) as f32 * GAP <= w)
-        .unwrap_or(2);
+    // Balance rows instead of leaving a single tile on the last line.
+    let count = ThemeChoice::ALL.len();
+    let capacity = ((w + GAP) / (MIN_W + GAP)).floor() as usize;
+    let cols = count.div_ceil(count.div_ceil(capacity.max(1)));
     let cell_w = ((w - (cols - 1) as f32 * GAP) / cols as f32)
         .min(150.0)
         .floor();
@@ -913,7 +924,7 @@ fn theme_card(
     const LABEL_H: f32 = 24.0;
     let size = Vec2::new(cell_w, PAD + preview_h + LABEL_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    button_feedback(ui, &resp, theme_name(choice));
+    button_feedback(ui, &resp, choice.label());
     if ui.is_rect_visible(rect) {
         let p = pal();
         let hovered = resp.hovered();
@@ -937,7 +948,7 @@ fn theme_card(
             rect.min + Vec2::splat(PAD),
             Vec2::new(cell_w - 2.0 * PAD, preview_h),
         );
-        if choice == ThemeChoice::System {
+        if matches!(choice, ThemeChoice::System | ThemeChoice::Business) {
             // Dark and light halves: the OS decides which one applies.
             let mid = preview.center().x.round();
             let left = Rect::from_min_max(preview.min, Pos2::new(mid, preview.bottom()));
@@ -946,19 +957,15 @@ fn theme_card(
             paint_theme_preview(
                 &painter.with_clip_rect(left.intersect(clip)),
                 preview,
-                &theme::palette(ThemeChoice::Obsidian, accent, true),
+                &theme::palette(choice, accent, true),
             );
             paint_theme_preview(
                 &painter.with_clip_rect(right.intersect(clip)),
                 preview,
-                &theme::palette(ThemeChoice::Daylight, accent, false),
+                &theme::palette(choice, accent, false),
             );
         } else {
-            paint_theme_preview(
-                painter,
-                preview,
-                &theme::palette(choice, accent, system_dark),
-            );
+            paint_theme_preview(painter, preview, &theme::palette(choice, accent, system_dark));
         }
         painter.rect_stroke(
             preview,
@@ -984,7 +991,7 @@ fn theme_card(
             p.text_secondary
         };
         let mut job =
-            egui::text::LayoutJob::simple_singleline(theme_name(choice).to_owned(), font, color);
+            egui::text::LayoutJob::simple_singleline(choice.label().to_owned(), font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(cell_w - 12.0);
         let galley = painter.layout_job(job);
         let label_center = Pos2::new(
@@ -993,7 +1000,7 @@ fn theme_card(
         );
         painter.galley(label_center - galley.size() * 0.5, galley, color);
     }
-    resp.on_hover_text(theme_name(choice))
+    resp.on_hover_text(choice.label())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1282,6 +1289,7 @@ mod tests {
             lang: Lang::Zh,
             theme: ThemeChoice::HighContrast,
             accent: Accent::Teal,
+            connection_effects: false,
             zoom: 1.25,
             notify_peer_events: false,
             close_to_tray: false,

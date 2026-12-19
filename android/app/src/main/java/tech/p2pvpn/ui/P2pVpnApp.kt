@@ -284,6 +284,7 @@ fun P2pVpnApp(
                             PrimaryTab.Settings -> SettingsScreen(
                                 state = state,
                                 onSetThemeMode = viewModel::setThemeMode,
+                                onSetThemeStyle = viewModel::setThemeStyle,
                                 onSetDynamicColor = viewModel::setDynamicColor,
                                 onSetCheckUpdates = viewModel::setCheckUpdates,
                                 onCheckForUpdate = viewModel::checkForUpdate,

@@ -7,18 +7,23 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Apps
@@ -36,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,9 +53,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -57,16 +65,20 @@ import tech.p2pvpn.BuildConfig
 import tech.p2pvpn.MeshTileService
 import tech.p2pvpn.R
 import tech.p2pvpn.data.ThemeMode
+import tech.p2pvpn.data.ThemeStyle
 import tech.p2pvpn.ui.AppUiState
 import tech.p2pvpn.ui.SubRoute
 import tech.p2pvpn.ui.theme.ExpressiveSegmentedRow
 import tech.p2pvpn.ui.theme.SectionHeading
 import tech.p2pvpn.ui.theme.SegmentedItemSurface
+import tech.p2pvpn.ui.theme.colorScheme
+import tech.p2pvpn.ui.theme.isDark
 
 @Composable
 fun SettingsScreen(
     state: AppUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetThemeStyle: (ThemeStyle) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetCheckUpdates: (Boolean) -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -183,11 +195,11 @@ fun SettingsScreen(
                 )
             }
 
+            val hasDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val appearanceCount = if (hasDynamic) 3 else 2
             item {
                 SectionHeading("Appearance")
-                val hasDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                val count = if (hasDynamic) 2 else 1
-                SegmentedItemSurface(index = 0, count = count) {
+                SegmentedItemSurface(index = 0, count = appearanceCount) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -203,7 +215,7 @@ fun SettingsScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
-                            Text("Theme", style = MaterialTheme.typography.titleMedium)
+                            Text("Brightness", style = MaterialTheme.typography.titleMedium)
                         }
                         ExpressiveSegmentedRow(
                             options = ThemeMode.entries,
@@ -221,12 +233,31 @@ fun SettingsScreen(
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            item {
+                SegmentedItemSurface(index = 1, count = appearanceCount) {
+                    ThemePicker(
+                        selected = state.themeStyle,
+                        dark = state.themeMode.isDark(),
+                        dynamic = hasDynamic && state.dynamicColor,
+                        onSelect = onSetThemeStyle,
+                    )
+                }
+            }
+
+            if (hasDynamic) {
                 item {
-                    SegmentedItemSurface(index = 1, count = 2) {
+                    val useDefault = state.themeStyle == ThemeStyle.Default
+                    val dynamic = useDefault && state.dynamicColor
+                    SegmentedItemSurface(index = 2, count = appearanceCount) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .toggleable(
+                                    value = dynamic,
+                                    enabled = useDefault,
+                                    role = Role.Switch,
+                                    onValueChange = onSetDynamicColor,
+                                )
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -234,15 +265,16 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Dynamic color", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Use your phone's Material You theme and accent color. Turn off for the p2p-vpn palette.",
+                                    text = if (useDefault) {
+                                        "Use your phone's colors instead of the p2p-vpn palette."
+                                    } else {
+                                        "Choose Default to use your phone's colors."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Switch(
-                                checked = state.dynamicColor,
-                                onCheckedChange = onSetDynamicColor,
-                            )
+                            Switch(checked = dynamic, enabled = useDefault, onCheckedChange = null)
                         }
                     }
                 }
@@ -422,6 +454,59 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ThemePicker(
+    selected: ThemeStyle,
+    dark: Boolean,
+    dynamic: Boolean,
+    onSelect: (ThemeStyle) -> Unit,
+) {
+    Text(
+        text = "Theme",
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+    )
+    Column(Modifier.selectableGroup().padding(bottom = 6.dp)) {
+        ThemeStyle.entries.forEach { style ->
+            val colors = style.colorScheme(dark, dynamic)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .selectable(
+                        selected = style == selected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(style) },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.size(36.dp, 28.dp).clip(MaterialTheme.shapes.small)) {
+                    Spacer(Modifier.weight(2f).fillMaxHeight().background(colors.primary))
+                    Spacer(Modifier.weight(1f).fillMaxHeight().background(colors.primaryContainer))
+                    Spacer(Modifier.weight(1f).fillMaxHeight().background(colors.secondary))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(style.label, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = when (style) {
+                            ThemeStyle.Default -> if (dynamic) "Your phone's colors" else "p2p-vpn mint and slate"
+                            ThemeStyle.Sakura -> "Rose and plum with falling petals"
+                            ThemeStyle.Nightwave -> "Indigo and cyan with twinkling stars"
+                            ThemeStyle.Evergreen -> "Forest green and mint"
+                            ThemeStyle.Business -> "Slate and blue with standard motion"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                RadioButton(selected = style == selected, onClick = null)
+            }
+        }
     }
 }
 

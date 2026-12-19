@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,7 +47,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -88,12 +86,15 @@ import tech.p2pvpn.ui.QrCodeCard
 import tech.p2pvpn.ui.QrScanMode
 import tech.p2pvpn.ui.ShareTokenSheetState
 import tech.p2pvpn.ui.SubRoute
+import tech.p2pvpn.ui.theme.AppLoadingIndicator
 import tech.p2pvpn.ui.theme.EmptyStatePanel
 import tech.p2pvpn.ui.theme.LocalSemanticColors
 import tech.p2pvpn.ui.theme.SectionHeading
 import tech.p2pvpn.ui.theme.SegmentedItemSurface
 import tech.p2pvpn.ui.theme.TonalBadge
+import tech.p2pvpn.ui.theme.actionButtonShapes
 import tech.p2pvpn.ui.theme.copyToClipboard
+import tech.p2pvpn.ui.theme.pillShape
 
 @Composable
 fun ProfileSwitcherBottomSheet(
@@ -234,7 +235,7 @@ fun ProfileSwitcherBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp),
-                    shapes = ButtonDefaults.shapes(),
+                    shapes = actionButtonShapes(),
                 ) {
                     Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -314,7 +315,7 @@ fun ProfilesManagerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
-                        shapes = ButtonDefaults.shapes(),
+                        shapes = actionButtonShapes(),
                     ) {
                         Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -609,7 +610,7 @@ fun JoinInviteScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp),
-                shapes = ButtonDefaults.shapes(),
+                shapes = actionButtonShapes(),
             ) {
                 Text("Review profile")
             }
@@ -883,7 +884,7 @@ fun ProfileFormScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp),
-                shapes = ButtonDefaults.shapes(),
+                shapes = actionButtonShapes(),
             ) {
                 Text(if (editing == null) "Save profile" else "Save changes")
             }
@@ -1036,7 +1037,7 @@ fun SplitTunnelingScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(100),
+                    shape = pillShape(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FilterChip(
@@ -1048,7 +1049,7 @@ fun SplitTunnelingScreen(
 
             if (loading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    LoadingIndicator()
+                    AppLoadingIndicator()
                 }
             } else {
                 LazyColumn(

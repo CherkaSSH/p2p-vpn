@@ -496,7 +496,7 @@ impl VpnApp {
                 1.0,
                 theme::alpha(p.amber, if p.dark { 75 } else { 120 }),
             ))
-            .corner_radius(CornerRadius::same(10))
+            .corner_radius(p.corners(10))
             .inner_margin(Margin::symmetric(16, 13))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -538,7 +538,7 @@ impl VpnApp {
                 Frame::new()
                     .fill(p.bg_input)
                     .stroke(Stroke::new(1.0, p.border_hairline))
-                    .corner_radius(CornerRadius::same(7))
+                    .corner_radius(p.corners(7))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());

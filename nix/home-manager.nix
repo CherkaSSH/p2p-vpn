@@ -69,6 +69,10 @@ in
             "high_contrast"
             "daylight"
             "latte"
+            "evergreen"
+            "sakura"
+            "nightwave"
+            "business"
           ]) "Color theme.";
           accent = preference (types.enum [
             "auto"
@@ -80,6 +84,7 @@ in
             "teal"
           ]) "Accent color.";
           zoom = preference types.number "Interface zoom factor (0.85 to 1.6).";
+          connection_effects = preference types.bool "Animate the emblem on connection in Sakura and Nightwave.";
           notify_peer_events = preference types.bool "Notify when peers connect or disconnect.";
           close_to_tray = preference types.bool "Hide the window in the tray when closed.";
         };

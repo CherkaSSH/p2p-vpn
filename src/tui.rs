@@ -487,6 +487,10 @@ mod tests {
                 (ThemeChoice::Obsidian, Lang::En),
                 (ThemeChoice::Daylight, Lang::Ru),
                 (ThemeChoice::Latte, Lang::Zh),
+                (ThemeChoice::Evergreen, Lang::Es),
+                (ThemeChoice::Nightwave, Lang::Fr),
+                (ThemeChoice::Sakura, Lang::Uk),
+                (ThemeChoice::Business, Lang::En),
             ] {
                 app.settings.theme = theme;
                 app.settings.lang = lang;
@@ -518,6 +522,18 @@ mod tests {
                     app.setup_sub = sub;
                     term.draw(|f| render::draw(f, &app)).unwrap();
                 }
+            }
+
+            // Cycling through the gallery must not push preferences offscreen at 80x24.
+            app.select_tab(Tab::Settings);
+            app.settings.theme = ThemeChoice::System;
+            app.settings_row = 0;
+            for _ in ThemeChoice::ALL {
+                app.handle_key(key(KeyCode::Left));
+                term.draw(|f| render::draw(f, &app)).unwrap();
+                let rendered = buffer_text(&term);
+                assert!(rendered.contains(app.settings.theme.label()), "{rendered}");
+                assert!(rendered.contains(i18n::tr().settings.notify_peers), "{rendered}");
             }
 
             // Overlays: shortcuts + sudo modal + toast

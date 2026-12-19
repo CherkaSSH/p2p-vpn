@@ -13,6 +13,18 @@ enum class ThemeMode(val prefValue: Int) {
     }
 }
 
+enum class ThemeStyle(val prefValue: Int, val label: String) {
+    Default(0, "Default"),
+    Sakura(1, "Sakura"),
+    Nightwave(2, "Nightwave"),
+    Evergreen(3, "Evergreen"),
+    Business(4, "Business");
+
+    companion object {
+        fun fromPref(value: Int): ThemeStyle = entries.firstOrNull { it.prefValue == value } ?: Default
+    }
+}
+
 enum class VpnPhase(val wire: String) {
     Stopped("stopped"),
     Starting("starting"),

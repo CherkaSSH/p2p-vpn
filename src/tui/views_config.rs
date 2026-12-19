@@ -693,7 +693,7 @@ fn draw_join_form(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &TuiPalette)
 
 /// Lays chips out left to right with a 2-column indent, starting a new line
 /// when the next chip would not fit, so no chip is ever split across lines.
-fn pack_chips(chips: Vec<Vec<Span<'_>>>, width: u16) -> Vec<Line<'_>> {
+fn pack_chips<'a>(chips: impl Iterator<Item = Vec<Span<'a>>>, width: u16) -> Vec<Line<'a>> {
     const INDENT: usize = 2;
     let width = usize::from(width);
     let mut lines = Vec::new();
@@ -987,7 +987,7 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
     let app_inner = app_block.inner(chunks[2]);
     f.render_widget(app_block, chunks[2]);
 
-    let theme_chips: Vec<Vec<Span>> = ThemeChoice::ALL
+    let theme_chips = ThemeChoice::ALL
         .iter()
         .map(|&tc| {
             let preview = theme::palette(tc, app.settings.accent, true);
@@ -996,7 +996,7 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
                 Span::styled("█", Style::default().fg(rgb(preview.bg_card))),
                 Span::styled("█", Style::default().fg(rgb(preview.accent))),
                 Span::styled(
-                    format!(" {} ", theme_label(tc)),
+                    format!(" {} ", tc.label()),
                     if selected {
                         Style::default()
                             .bg(pal.accent)
@@ -1007,10 +1007,9 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
                     },
                 ),
             ]
-        })
-        .collect();
+        });
 
-    let accent_chips: Vec<Vec<Span>> = Accent::ALL
+    let accent_chips = Accent::ALL
         .iter()
         .map(|&ac| {
             let selected = ac == app.settings.accent;
@@ -1026,10 +1025,9 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
                     Style::default().bg(pal.bg_raised).fg(rgb(dot))
                 },
             )]
-        })
-        .collect();
+        });
 
-    let lang_chips: Vec<Vec<Span>> = Lang::ALL
+    let lang_chips = Lang::ALL
         .iter()
         .map(|&l| {
             vec![if l == app.settings.lang {
@@ -1037,8 +1035,7 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
             } else {
                 pal.secondary_btn(l.native_name())
             }]
-        })
-        .collect();
+        });
 
     let row_marker = |idx: usize| {
         if app.settings_row == idx {
@@ -1067,20 +1064,30 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
         ])
     };
     let width = app_inner.width;
-    let mut pref_lines = vec![heading(0, s.theme.into())];
-    pref_lines.extend(pack_chips(theme_chips, width));
-    if !compact {
-        pref_lines.push(Line::raw(""));
-    }
-    pref_lines.push(heading(1, s.accent.into()));
-    pref_lines.extend(pack_chips(accent_chips, width));
-    if !compact {
-        pref_lines.push(Line::raw(""));
-    }
-    pref_lines.push(heading(2, s.language.into()));
-    pref_lines.extend(pack_chips(lang_chips, width));
-    if !compact {
-        pref_lines.push(Line::raw(""));
+    let mut pref_lines = Vec::new();
+    // In a short terminal a wrapped gallery would push the focused row offscreen.
+    if app_inner.height < 12 || width < 72 {
+        for (idx, title, value) in [
+            (0, s.theme, app.settings.theme.label()),
+            (1, s.accent, accent_label(app.settings.accent)),
+            (2, s.language, app.settings.lang.native_name()),
+        ] {
+            let mut line = heading(idx, format!("{title}  "));
+            line.spans.push(pal.primary_btn(format!("‹ {value} ›")));
+            pref_lines.push(line);
+        }
+    } else {
+        for (idx, title, chips) in [
+            (0, s.theme, pack_chips(theme_chips, width)),
+            (1, s.accent, pack_chips(accent_chips, width)),
+            (2, s.language, pack_chips(lang_chips, width)),
+        ] {
+            pref_lines.push(heading(idx, title.into()));
+            pref_lines.extend(chips);
+            if app_inner.height >= 16 {
+                pref_lines.push(Line::raw(""));
+            }
+        }
     }
     let mut notify = heading(3, format!("{}  ", s.notify_peers));
     notify.spans.push(if app.settings.notify_peer_events {
@@ -1309,19 +1316,6 @@ pub(super) fn draw_settings(f: &mut Frame<'_>, area: Rect, app: &TuiApp, pal: &T
         ]),
     ];
     f.render_widget(Paragraph::new(diag_lines), diag_inner);
-}
-
-fn theme_label(tc: ThemeChoice) -> &'static str {
-    let s = &tr().settings;
-    match tc {
-        ThemeChoice::System => s.theme_system,
-        ThemeChoice::Obsidian => s.theme_obsidian,
-        ThemeChoice::Nord => s.theme_nord,
-        ThemeChoice::Mocha => s.theme_mocha,
-        ThemeChoice::HighContrast => s.theme_high_contrast,
-        ThemeChoice::Daylight => s.theme_daylight,
-        ThemeChoice::Latte => s.theme_latte,
-    }
 }
 
 fn accent_label(ac: Accent) -> &'static str {

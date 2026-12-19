@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
@@ -92,6 +91,7 @@ import tech.p2pvpn.ui.theme.copyToClipboard
 import tech.p2pvpn.ui.theme.formatBytes
 import tech.p2pvpn.ui.theme.formatDuration
 import tech.p2pvpn.ui.theme.formatRtt
+import tech.p2pvpn.ui.theme.pillShape
 import tech.p2pvpn.ui.theme.shortEndpointId
 
 @Composable
@@ -194,7 +194,7 @@ fun PeersScreen(
                                 }
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(100),
+                            shape = pillShape(),
                         )
                     }
 

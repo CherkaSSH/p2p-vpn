@@ -66,7 +66,7 @@ pub(super) fn nav_item(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    painter.rect_filled(rect, p.corners(7), bg);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     button_feedback(ui, &resp, label);
 
@@ -234,7 +234,64 @@ pub(super) fn paint_nav_icon(painter: &egui::Painter, c: Pos2, icon: NavIcon, co
     }
 }
 
-pub(super) fn paint_brand_emblem(ui: &mut egui::Ui, size: f32, online: bool) {
+impl UiSettings {
+    pub(super) fn start_connection_effect(&self, ctx: &egui::Context) {
+        if self.connection_effects && self.theme.has_connection_effect() {
+            let time = ctx.input(|i| i.time);
+            ctx.data_mut(|d| d.insert_temp(Id::unique("connection_effect"), time));
+            ctx.request_repaint();
+        }
+    }
+
+    fn effect_progress(&self, ctx: &egui::Context) -> Option<f32> {
+        if !self.connection_effects || !self.theme.has_connection_effect() {
+            return None;
+        }
+        let id = Id::unique("connection_effect");
+        let start = ctx.data(|d| d.get_temp::<f64>(id))?;
+        let progress = ((ctx.input(|i| i.time) - start) / 0.75) as f32;
+        if progress >= 1.0 {
+            ctx.data_mut(|d| d.remove::<f64>(id));
+            return None;
+        }
+        ctx.request_repaint();
+        Some(progress)
+    }
+}
+
+impl VpnApp {
+    pub(super) fn sidebar_emblem(&self, ui: &mut egui::Ui) {
+        let center = paint_brand_emblem(ui, 30.0, self.status.is_some());
+        if !self.window_state.is_visible() {
+            return;
+        }
+        let Some(t) = self.settings.effect_progress(ui.ctx()) else {
+            return;
+        };
+        let petals = self.settings.theme == theme::ThemeChoice::Sakura;
+        let p = pal();
+        let size = (std::f32::consts::PI * t).sin();
+        for (x, y, color) in [
+            (-17.0, -13.0, p.accent),
+            (14.0, -17.0, p.violet),
+            (-11.0, 15.0, p.violet),
+            (17.0, 9.0, p.accent),
+        ] {
+            let pos = center + Vec2::new(x, y + if petals { 12.0 * t - 6.0 } else { -5.0 * t });
+            if petals {
+                let axis = Vec2::angled(t * 3.0 + x) * (1.6 * size);
+                ui.painter().line_segment([pos - axis, pos + axis], Stroke::new(4.0 * size, color));
+            } else {
+                for axis in [Vec2::X, Vec2::Y] {
+                    let tip = axis * (4.0 * size);
+                    ui.painter().line_segment([pos - tip, pos + tip], Stroke::new(1.6 * size, color));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn paint_brand_emblem(ui: &mut egui::Ui, size: f32, online: bool) -> Pos2 {
     let accent = if online { pal().green } else { pal().accent };
     let id = Id::unique(("brand", accent));
     let texture = ui
@@ -257,6 +314,39 @@ pub(super) fn paint_brand_emblem(ui: &mut egui::Ui, size: f32, online: bool) {
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
+    rect.center()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_to_business_or_disabling_motion_stops_an_active_effect() {
+        let ctx = egui::Context::default();
+        let mut settings = UiSettings {
+            theme: theme::ThemeChoice::Nightwave,
+            ..Default::default()
+        };
+        let frame = |settings: &UiSettings, time| {
+            let mut progress = None;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| progress = settings.effect_progress(ui.ctx()));
+            output.textures_delta.clear();
+            progress
+        };
+        assert_eq!(frame(&settings, 0.0), None);
+        settings.start_connection_effect(&ctx);
+        assert!(frame(&settings, 0.2).is_some());
+        settings.theme = theme::ThemeChoice::Business;
+        assert_eq!(frame(&settings, 0.3), None);
+        settings.theme = theme::ThemeChoice::Sakura;
+        settings.start_connection_effect(&ctx);
+        settings.connection_effects = false;
+        assert_eq!(frame(&settings, 0.4), None);
+        settings.connection_effects = true;
+        assert_eq!(frame(&settings, 1.5), None);
+    }
 }
 
 /// Rounded badge with a vector padlock, used in the privilege escalation modal.
@@ -386,7 +476,7 @@ pub(super) fn surface_card() -> Frame {
     Frame::new()
         .fill(pal().bg_card)
         .stroke(Stroke::new(1.0, pal().border_hairline))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(pal().corners(10))
         .inner_margin(Margin::same(16))
 }
 
@@ -444,7 +534,7 @@ pub(super) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     } else {
         pl.accent
     };
-    p.rect_filled(rect, CornerRadius::same(7), fill);
+    p.rect_filled(rect, pl.corners(7), fill);
     button_feedback(ui, &resp, label);
     p.galley(
         Pos2::new(
@@ -517,7 +607,7 @@ pub(super) fn secondary_button_widget(label: &str) -> egui::Button<'_> {
     egui::Button::new(body_text(label, 12.5).color(pal().text_primary))
         .fill(pal().bg_raised)
         .stroke(Stroke::new(1.0, pal().border_hairline))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(pal().corners(7))
         .min_size(Vec2::new(0.0, 31.0))
 }
 
@@ -533,7 +623,7 @@ pub(super) fn danger_ghost_button(ui: &mut egui::Ui, label: &str) -> egui::Respo
                 1.0,
                 theme::alpha(p.red, if p.dark { 60 } else { 80 }),
             ))
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(p.corners(7))
             .min_size(Vec2::new(0.0, 28.0)),
     )
 }
