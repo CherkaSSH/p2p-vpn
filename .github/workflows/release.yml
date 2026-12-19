@@ -335,6 +335,15 @@ jobs:
           - Added GitHub Releases update checking across CLI (`p2p-vpn update`), desktop GUI, TUI, and Android (`Settings` -> `Updates`, plus a dismissible banner when a newer release is available).
 
           INTRO
+          elif [[ $GITHUB_REF_NAME == v0.3.3 ]]; then
+            cat > notes.md <<'INTRO'
+          ### Four new themes
+
+          Choose Business, Evergreen, Sakura or Nightwave in **Settings → Appearance** on desktop and Android. Business uses slate and blue without decorative motion. Sakura and Nightwave briefly show petals or stars when the VPN connects.
+
+          The terminal shares the desktop theme and keeps appearance controls visible in smaller windows. Android saves your theme separately from brightness and remembers your Dynamic Color preference.
+
+          INTRO
           else
             : > notes.md
           fi

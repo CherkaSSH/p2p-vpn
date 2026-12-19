@@ -1,6 +1,6 @@
 [package]
 name = "p2p-vpn"
-version = "0.3.1"
+version = "0.3.3"
 edition = "2024"
 description = "Peer-to-peer L3 mesh VPN over iroh QUIC datagrams"
 license = "MIT OR Apache-2.0"
