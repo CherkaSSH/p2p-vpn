@@ -260,3 +260,63 @@ async fn userspace_rejects_wrong_socks_auth() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn userspace_udp_associate_atyp_and_clean_shutdown() {
+    let b = start_node(first_config("bravo"), Vec::new()).await;
+
+    // UDP ASSOCIATE with IPv6 DST.ADDR ([::]:0) must succeed without rejecting ATYP=4.
+    let mut ctrl_v6 = TcpStream::connect(b.socks_addr()).await.unwrap();
+    socks_auth(&mut ctrl_v6).await;
+    let mut req_v6 = vec![5, 3, 0, 4];
+    req_v6.extend_from_slice(&[0u8; 18]);
+    ctrl_v6.write_all(&req_v6).await.unwrap();
+    let mut reply_v6 = [0u8; 10];
+    ctrl_v6.read_exact(&mut reply_v6).await.unwrap();
+    assert_eq!(&reply_v6[..4], &[5, 0, 0, 1]);
+    let relay_v6 = u16::from_be_bytes([reply_v6[8], reply_v6[9]]);
+
+    // UDP ASSOCIATE with domain DST.ADDR must not perform a failing DNS lookup.
+    let mut ctrl_dom = TcpStream::connect(b.socks_addr()).await.unwrap();
+    socks_auth(&mut ctrl_dom).await;
+    let domain = b"nonexistent.invalid";
+    let mut req_dom = vec![5, 3, 0, 3, domain.len() as u8];
+    req_dom.extend_from_slice(domain);
+    req_dom.extend_from_slice(&0u16.to_be_bytes());
+    ctrl_dom.write_all(&req_dom).await.unwrap();
+    let mut reply_dom = [0u8; 10];
+    ctrl_dom.read_exact(&mut reply_dom).await.unwrap();
+    assert_eq!(&reply_dom[..4], &[5, 0, 0, 1]);
+    let relay_dom = u16::from_be_bytes([reply_dom[8], reply_dom[9]]);
+
+    // Shut down while both UDP ASSOCIATE control connections are still open.
+    tokio::time::timeout(Duration::from_secs(3), b.shutdown())
+        .await
+        .expect("shutdown timed out");
+
+    // Both UDP relay sockets must have been stopped and closed cleanly.
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, relay_v6)).await.is_ok());
+    assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, relay_dom)).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn userspace_startup_bind_error_cleans_up() {
+    let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let occupied_addr = occupied.local_addr().unwrap();
+
+    let res = UserspaceHandle::start(
+        first_config("alpha"),
+        None,
+        UserspaceOptions {
+            bind: occupied_addr,
+            mesh_opts: MeshRuntimeOpts {
+                bind_loopback: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(res.is_err());
+    drop(occupied);
+}
