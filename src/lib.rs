@@ -34,6 +34,7 @@ pub mod service;
 pub mod update;
 mod transport;
 pub mod tun;
+pub mod userspace;
 pub use error::VpnError;
 
 /// Milliseconds since the Unix epoch (0 if the clock is before the epoch).

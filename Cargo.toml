@@ -19,6 +19,7 @@ iroh = "1.6"
 iroh-mdns-address-lookup = "0.6"
 netdev = "0.48"
 tun-rs = { version = "2.8", features = ["async"] }
+tcpip = "=0.2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 arc-swap = "1"
